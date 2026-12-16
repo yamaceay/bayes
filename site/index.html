@@ -88,6 +88,12 @@ net.predict(<span class="s">'Rain'</span>, test_rows)</pre>
 <pre>net.sensitivity(<span class="s">"Fire=yes | Smoke=yes"</span>)</pre>
       </div>
       <div class="card">
+        <span class="tag">Decide</span>
+        <h3>What should I do?</h3>
+        <p>Give what the outcomes are worth and get the action with the highest expected utility, plus what is worth finding out before you decide.</p>
+<pre>net.decide(<span class="s">'Treat'</span>, utility, evidence)</pre>
+      </div>
+      <div class="card">
         <span class="tag">Learn</span>
         <h3>Numbers from data</h3>
         <p>Give the arrows and let data fill in the probabilities, with optional smoothing. Or load one of the classic networks in BIF.</p>
@@ -134,7 +140,7 @@ net.predict(<span class="s">'Rain'</span>, test_rows)</pre>
 
   <section class="band narrow">
     <h2>Scope</h2>
-    <p>bayesq is for discrete networks small enough for exact answers, from a handful of variables up to the classic published networks. It does not yet do continuous variables, approximate inference, learning with missing data, counterfactuals or decisions. See the <a href="docs.html#limits">limits</a>.</p>
+    <p>bayesq is for discrete networks small enough for exact answers, from a handful of variables up to the classic published networks. It does not yet do continuous variables, approximate inference, learning with missing data or counterfactuals. See the <a href="docs.html#limits">limits</a>.</p>
   </section>
 </main>
 

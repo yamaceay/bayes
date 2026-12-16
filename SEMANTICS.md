@@ -23,6 +23,8 @@ net.active_path(x, y, given=z)                # §5: why they are not
 BayesNet.read_bif(path)                       # §7
 BayesNet.read_bn(path), net.to_bn()            # §12: the plain-text format
 old.diff(new), bayesq diff old.bn new.bn       # §13: what changed between two versions
+net.decide(D, utility, evidence)               # §14: the best action
+net.value_of_information(D, utility, evidence) # §14: what to observe before deciding
 ```
 
 ## 1. Network
@@ -459,3 +461,58 @@ bad query), with the message on stderr.
 Tests: `test_diff.py` (conclusions against brute force in both networks,
 each structure rule on hand-made pairs, threshold and sorting, the command's
 output and exit codes).
+
+## 14. Decisions
+
+One decision, made after observing `evidence`, with additive utilities.
+
+**Decision.** `D` is a variable of the network; its states are the actions.
+Taking action `a` is the intervention `do(D=a)` (§3): D's CPT says how D
+happens when nobody decides, and is not used.
+
+**Utility.** `utility` is a dict of parts, `{key: table}`. A key is a
+variable name, or a tuple of names; its table maps a state (or a tuple of
+states, in the key's order) to a number. A state left out of a table is
+worth 0. Variables and states must exist (`ValueError`), and so must the
+names in tuple keys (no repeats). The total utility of a full assignment x
+is the sum over parts of `table[x restricted to key]`.
+
+**Expected utility.** For each action a,
+
+    EU(a) = Σ_parts Σ_s table[s] · P(key=s | do(D=a), e)
+
+`net.decide(D, utility, evidence=None)` → a `Decision` with
+
+- `expected`: `{action: EU(action)}` for every state of D, in state order;
+- `best`: the action with the largest EU; EUs equal to 12 decimal places
+  count as ties, which go to the first action in state order.
+
+`str(decision)` lists the actions with their EUs, best first.
+
+**Information before deciding.** Evidence must be observed *before* the
+decision, so it cannot be D or a descendant of D (`ValueError`). Evidence
+that is impossible is a `ValueError` (§2). If P(key=s | do(D=a), e) cannot
+be computed because the evidence is impossible under do(D=a), that is also a
+`ValueError`. (With evidence only on non-descendants of D, P(e | do(D=a)) =
+P(e), so this does not happen when e is possible.)
+
+**Value of information.** The expected value of observing a variable V
+before deciding (value of perfect information, Howard 1966):
+
+    VOI(V) = Σ_v P(V=v | e) · max_a EU(a | e, V=v)  -  max_a EU(a | e)
+
+with EU(a | e, V=v) as above with V=v added to the evidence; outcomes v with
+P(V=v | e) = 0 are skipped. VOI(V) ≥ 0 always.
+
+`net.value_of_information(D, utility, evidence=None, candidates=None)` →
+`[(variable, value), ...]`, sorted by value, largest first; values equal to
+12 decimal places keep definition order. Candidates default to every variable
+that is not D, not a descendant of D and not in the evidence; given
+candidates must satisfy the same and are listed in their own order before
+sorting.
+
+Tests: `test_decisions.py` (expected utilities against brute force with
+do(), a hand-worked treatment decision, ties, VOI against brute force and
+its properties: never negative, zero for a variable unconnected to the
+rest of the network, and for a variable that is a perfect copy of the only
+uncertain cause equal to the hand-computed value of knowing that cause).

@@ -28,7 +28,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Sequence, Tuple
 
 import numpy as np
 
-__all__ = ["BayesNet", "Diff", "Distribution", "Explanation"]
+__all__ = ["BayesNet", "Decision", "Diff", "Distribution", "Explanation"]
 
 State = Any  # a str or an int
 _Table = Tuple[Tuple[str, ...], np.ndarray]  # (variables, array with one axis per variable)
@@ -131,6 +131,26 @@ class Diff:
 
     def __repr__(self) -> str:
         return f"<Diff: {len(self.structure)} structure changes, {len(self.conclusions)} conclusions moved>"
+
+
+class Decision:
+    """The expected utility of every action and the best one (SEMANTICS.md §14)."""
+
+    def __init__(self, decision: str, expected: Dict[State, float]):
+        self.decision = decision
+        self.expected = expected
+        best = max(range(len(expected)), key=lambda i: (round(list(expected.values())[i], 12), -i))
+        self.best = list(expected)[best]
+
+    def __str__(self) -> str:
+        width = max(len(str(a)) for a in self.expected)
+        order = sorted(self.expected, key=lambda a: (a != self.best, -round(self.expected[a], 12)))
+        lines = [f"Best action for {self.decision}: {self.best}"]
+        lines += [f"  {str(a):<{width}}  expected utility {self.expected[a]:.6g}" for a in order]
+        return "\n".join(lines)
+
+    def __repr__(self) -> str:
+        return f"<Decision {self.decision}={self.best!r}: {self.expected}>"
 
 
 class Explanation:
@@ -539,6 +559,106 @@ class BayesNet:
 
         conclusions = sorted([c for c in candidates if moved(c)], key=size)
         return Diff(structure, conclusions, threshold)
+
+    def decide(self, decision: str, utility: Mapping[Any, Mapping[Any, float]],
+               evidence: Mapping[str, State] | None = None) -> Decision:
+        """The action (state of `decision`, taken as do(decision=action)) with
+        the highest expected utility given the evidence (SEMANTICS.md §14)."""
+        parts = self._decision_setup(decision, utility, evidence)
+        return Decision(decision, {a: self._expected_utility(decision, a, parts, evidence or {})
+                                   for a in self._states[decision]})
+
+    def value_of_information(self, decision: str, utility: Mapping[Any, Mapping[Any, float]],
+                             evidence: Mapping[str, State] | None = None,
+                             candidates: Sequence[str] | None = None) -> List[Tuple[str, float]]:
+        """How much observing each variable before deciding is worth, in
+        units of utility, largest first (SEMANTICS.md §14)."""
+        evidence = dict(evidence or {})
+        parts = self._decision_setup(decision, utility, evidence)
+        later = self._descendants(decision)
+        if candidates is None:
+            candidates = [v for v in self._parents if v != decision and v not in later and v not in evidence]
+        else:
+            for v in candidates:
+                self._require_variable(v)
+                if v == decision or v in later:
+                    raise ValueError(f"{v!r} is the decision or a descendant of it: it can't be observed before deciding")
+                if v in evidence:
+                    raise ValueError(f"{v!r} is already in the evidence")
+
+        def best(ev):
+            return max(self._expected_utility(decision, a, parts, ev) for a in self._states[decision])
+
+        base = best(evidence)
+        results = []
+        for v in candidates:
+            dist = self._query([v], evidence, None)
+            value = sum(p * best({**evidence, v: s}) for s, p in zip(self._states[v], dist.values) if p > 0)
+            results.append((v, float(value - base)))
+        order = {v: i for i, (v, _) in enumerate(results)}
+        return sorted(results, key=lambda r: (-round(r[1], 12), order[r[0]]))
+
+    def _descendants(self, v: str) -> set:
+        out, stack = set(), [v]
+        while stack:
+            for c in self._children[stack.pop()]:
+                if c not in out:
+                    out.add(c)
+                    stack.append(c)
+        return out
+
+    def _decision_setup(self, decision: str, utility: Mapping[Any, Mapping[Any, float]],
+                        evidence: Mapping[str, State] | None) -> List[Tuple[List[str], List[Tuple[tuple, float]]]]:
+        """Validate a decision problem; returns the utility parts as
+        (variables, [(states, value), ...])."""
+        self._require_variable(decision)
+        evidence = evidence or {}
+        if not isinstance(evidence, Mapping):
+            raise TypeError(f"evidence must map variables to states; got {type(evidence).__name__}")
+        if decision in evidence:
+            raise ValueError(f"the decision {decision!r} can't also be evidence")
+        later = self._descendants(decision)
+        for v in evidence:
+            if v in later:
+                raise ValueError(f"{v!r} is a descendant of the decision {decision!r}: "
+                                 "evidence must be observed before deciding")
+        self._check_states(evidence)
+        if not isinstance(utility, Mapping):
+            raise TypeError("utility must be a dict like {'Recovered': {'yes': 100}}")
+        parts = []
+        for key, table in utility.items():
+            names = [key] if isinstance(key, str) else list(key)
+            for name in names:
+                self._require_variable(name)
+            if len(set(names)) != len(names):
+                raise ValueError(f"utility key {key!r} names a variable twice")
+            if not isinstance(table, Mapping):
+                raise TypeError(f"utility[{key!r}] must map states to numbers")
+            entries = []
+            for states, value in table.items():
+                combo = (states,) if isinstance(key, str) else states
+                if not isinstance(combo, tuple) or len(combo) != len(names):
+                    raise ValueError(f"utility[{key!r}] needs tuple keys of {len(names)} states, "
+                                     f"one for each of {names}; got {states!r}")
+                self._check_states(dict(zip(names, combo)))
+                if isinstance(value, bool) or not isinstance(value, (int, float, np.integer, np.floating)):
+                    raise ValueError(f"utility[{key!r}][{states!r}] must be a number; got {value!r}")
+                entries.append((combo, float(value)))
+            parts.append((names, entries))
+        return parts
+
+    def _expected_utility(self, decision: str, action: State, parts, evidence: Mapping[str, State]) -> float:
+        fixed = {**evidence, decision: action}  # certain under do(decision=action) and the evidence
+        total = 0.0
+        for names, entries in parts:
+            free = [n for n in names if n not in fixed]
+            dist = self._query(free, evidence, {decision: action}) if free and entries else None
+            for combo, value in entries:
+                assignment = dict(zip(names, combo))
+                if any(assignment[n] != fixed[n] for n in names if n in fixed):
+                    continue
+                total += value * (dist.get_value(**{n: assignment[n] for n in free}) if free else 1.0)
+        return float(total)
 
     def d_separated(self, x: Sequence[str] | str, y: Sequence[str] | str,
                     given: Sequence[str] | str = ()) -> bool:

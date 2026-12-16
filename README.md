@@ -129,6 +129,19 @@ net.rank_observations('Rain', {'GrassWet': 'wet'})   # [(variable, bits), ...], 
 
 `examples/05_flaky_ci.py` puts these together: *is my CI flaky, or is my code broken?*
 
+## What should I do?
+
+Give the decision (a variable whose states are the actions) and what the outcomes are worth. Utilities are a dict of parts that add up; a state left out is worth 0:
+
+```python
+utility = {'Healthy': {'yes': 100}, 'Treat': {'yes': -5}}   # being healthy is worth 100, treatment costs 5
+
+net.decide('Treat', utility, {'Test': 'positive'})          # .best, and .expected: each action's expected utility
+net.value_of_information('Treat', utility)                  # [(variable, value), ...]: what is worth testing first
+```
+
+Taking an action is an intervention, `do(Treat=yes)`, so the decision variable's own CPT, which describes how it happens when nobody decides, is not used. Evidence must be something known before deciding.
+
 ## Which numbers matter?
 
 CPT numbers are often estimates. `sensitivity` shows which of them an answer depends on most: for each entry, how much the answer changes per unit change in that entry (the other entries of its column adjust to keep it a distribution):
@@ -187,6 +200,8 @@ Seeing the effect connects its causes: if the grass is wet and it didn't rain, t
 | `explain(target, evidence, do=None)` | an `Explanation`: `prior`, `posterior`, `total_bits`, `contributions` |
 | `rank_observations(target, evidence=None, do=None, candidates=None)` | `[(variable, bits), ...]` |
 | `sensitivity(text)` | `[(CPT entry, change in the answer per unit change), ...]` |
+| `decide(decision, utility, evidence=None)` | a `Decision`: `best`, `expected` |
+| `value_of_information(decision, utility, evidence=None, candidates=None)` | `[(variable, value), ...]` |
 | `d_separated(x, y, given=())` | whether the graph makes x and y independent given `given` |
 | `active_path(x, y, given=())` | a shortest route that connects them, or `None` |
 | `diff(new, queries=None, threshold=0.01)` | what changed from this network to `new` |

@@ -38,6 +38,7 @@
   <a href="#explain">Why did the belief change?</a>
   <a href="#rank">What should I check next?</a>
   <a href="#sensitivity">Which numbers matter?</a>
+  <a href="#decide">What should I do?</a>
   <a href="#graph">Graph questions</a>
   <a href="#diff">Comparing versions</a>
   <a href="#belief-tests">Belief tests</a>
@@ -209,6 +210,27 @@ net.rank_observations(<span class="s">'CodeBroken'</span>, seen, candidates=[<sp
 <span class="c"># [('P(Rain=yes)', value), ...]  most influential first</span></pre>
 <p>For each CPT entry, the <b>sensitivity value</b> is how fast the answer changes as that entry changes, near its current value. When an entry changes, the rest of its column scales so it still sums to 1. A large value means the answer depends heavily on that estimate, so it is worth checking. Entries that can't affect the answer are left out. The query must give a state for every target.</p>
 
+<h2 id="decide">What should I do?</h2>
+<p>A decision is a variable whose states are the actions you can take, like <code>Treat: no, yes</code>. Say what the outcomes are worth, and bayesq finds the action with the highest <b>expected utility</b>:</p>
+<pre>utility = {<span class="s">'Healthy'</span>: {<span class="s">'yes'</span>: 100},     <span class="c"># being healthy is worth 100</span>
+           <span class="s">'Treat'</span>: {<span class="s">'yes'</span>: -5}}       <span class="c"># treatment costs 5</span>
+
+d = net.decide(<span class="s">'Treat'</span>, utility, {<span class="s">'Test'</span>: <span class="s">'positive'</span>})
+d.best        <span class="c"># the best action</span>
+d.expected    <span class="c"># {'no': ..., 'yes': ...}</span>
+<span class="k">print</span>(d)</pre>
+<ul>
+  <li><b>Utilities</b> are a dict of parts that add up. A key is a variable, or a tuple of variables when the value depends on a combination: <code>{('Treat', 'Disease'): {('yes', 'no'): -20}}</code> for the harm of treating someone healthy. A state left out of a table is worth 0.</li>
+  <li><b>Taking an action is an intervention</b>, <code>do(Treat=yes)</code>. The decision variable's own CPT describes how it happens when nobody decides, as in observational data, and is not used.</li>
+  <li><b>Evidence</b> is what you know before deciding. It can't be the decision itself or anything the decision affects.</li>
+  <li>Ties go to the first action in state order.</li>
+</ul>
+<p><b>What is worth finding out first?</b> The <b>value of information</b> of a variable is how much better, on average, you would decide if you saw it first, in units of utility. It is never negative, and it is zero when the answer couldn't change your decision:</p>
+<pre>net.value_of_information(<span class="s">'Treat'</span>, utility)
+<span class="c"># [('Disease', value), ('Test', value)]  most valuable first</span>
+net.value_of_information(<span class="s">'Treat'</span>, utility, evidence, candidates=[<span class="s">'Test'</span>, <span class="s">'Scan'</span>])</pre>
+<p>Compare it with the cost of a test to decide whether the test is worth doing. Where <a href="#rank"><code>rank_observations</code></a> asks what tells you most, this asks what would change what you <i>do</i>.</p>
+
 <h2 id="graph">Graph questions</h2>
 <p>Some questions depend only on the arrows, not the numbers:</p>
 <pre>graph = BayesNet({<span class="s">'Rain'</span>: [], <span class="s">'Sprinkler'</span>: [], <span class="s">'GrassWet'</span>: [<span class="s">'Rain'</span>, <span class="s">'Sprinkler'</span>]})
@@ -264,6 +286,8 @@ d.conclusions    <span class="c"># [(text, old, new), ...]</span>
   <tr><td><code>explain(target, evidence, do=None)</code></td><td>an <code>Explanation</code></td></tr>
   <tr><td><code>rank_observations(target, evidence=None, do=None, candidates=None)</code></td><td><code>[(variable, bits), …]</code></td></tr>
   <tr><td><code>sensitivity(text)</code></td><td><code>[(CPT entry, value), …]</code></td></tr>
+  <tr><td><code>decide(decision, utility, evidence=None)</code></td><td>a <code>Decision</code>: <code>best</code>, <code>expected</code></td></tr>
+  <tr><td><code>value_of_information(decision, utility, evidence=None, candidates=None)</code></td><td><code>[(variable, value), …]</code></td></tr>
   <tr><td><code>d_separated(x, y, given=())</code></td><td><code>bool</code></td></tr>
   <tr><td><code>active_path(x, y, given=())</code></td><td>a list of variables, or <code>None</code></td></tr>
   <tr><td><code>diff(new, queries=None, threshold=0.01)</code></td><td>a <code>Diff</code></td></tr>
@@ -276,12 +300,12 @@ d.conclusions    <span class="c"># [(text, old, new), ...]</span>
 <ul>
   <li>continuous variables;</li>
   <li>learning with missing values or hidden variables (EM), and learning the arrows themselves;</li>
-  <li>decisions and utilities, value of information;</li>
+  <li>several decisions in sequence (one decision at a time is supported);</li>
   <li>time: dynamic networks and hidden Markov models;</li>
   <li>counterfactuals ("would the grass be wet had it not rained?");</li>
   <li>uncertain probabilities, with a range on each answer.</li>
 </ul>
-<p>Decisions, time series, Markov models and EM are next on the roadmap. Follow progress <a href="https://github.com/yamaceay/bayes">on GitHub</a>.</p>
+<p>Time series, Markov models and EM are next on the roadmap. Follow progress <a href="https://github.com/yamaceay/bayes">on GitHub</a>.</p>
 </article>
 </div>
 
