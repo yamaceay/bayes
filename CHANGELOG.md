@@ -10,6 +10,8 @@ what changed between releases.
   sensitivity, d-separation, identifiability and decisions (§18). It needs
   nothing beyond the standard library and numpy.
 - `bayesq.__version__`.
+- On PyPI: `pip install bayesq`. Releases are made with `scripts/bump.py` and
+  `scripts/release.sh`; publishing a GitHub release uploads it to PyPI.
 
 ## 0.2.0 (2026-12-16)
 

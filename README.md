@@ -6,7 +6,7 @@ Bayesian networks you can read, query and explain. Write probabilities the way y
 - `P("Rain=yes | GrassWet=wet")`: queries in Bayes notation.
 - `fit` / `predict` / `predict_proba`, like scikit-learn.
 - Causal questions with `do(...)`, explanations in bits, "what should I check next?" and "which numbers matter?".
-- Every operation is defined in [SEMANTICS.md](SEMANTICS.md) and tested against brute-force enumeration, pgmpy and hand-computed textbook numbers.
+- Every operation is defined in [SEMANTICS.md](https://github.com/yamaceay/bayes/blob/master/SEMANTICS.md) and tested against brute-force enumeration, pgmpy and hand-computed textbook numbers.
 
 **[Website, docs and playground](https://yamaceay.github.io/bayes/)**: try it in your browser, no install needed. The site lives in `site/`; preview it with `python site/build.py && python -m http.server -d _site`.
 
@@ -15,7 +15,7 @@ Bayesian networks you can read, query and explain. Write probabilities the way y
 Requires Python 3.12 or newer.
 
 ```sh
-pip install git+https://github.com/yamaceay/bayes@v0.2.0
+pip install bayesq
 ```
 
 To work on the code: `git clone https://github.com/yamaceay/bayes && cd bayes && uv sync`.
