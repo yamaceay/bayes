@@ -147,6 +147,30 @@ def test_beliefs():
     assert net.P("GrassWet=wet | do(Sprinkler=on)") > net.P("GrassWet=wet")
 ```
 
+## What changed between two versions?
+
+After editing a model, `bayesq diff` lists the CPT entries that changed and the conclusions that moved:
+
+```sh
+bayesq diff old.bn new.bn                                   # every P(X=x)
+bayesq diff old.bn new.bn -q "Rain=yes | GrassWet=wet"      # the questions you care about
+```
+
+It exits with 0 when nothing moved by more than `--threshold` (default 0.01) and 1 when something did, so CI can catch a change that shifts a conclusion. In Python: `old.diff(new, queries=[...])`.
+
+## Are these two variables connected?
+
+`d_separated` says whether the graph makes two variables independent given others. When it doesn't, `active_path` shows the route by which information flows:
+
+```python
+graph = BayesNet({'Rain': [], 'Sprinkler': [], 'GrassWet': ['Rain', 'Sprinkler']})   # only the arrows
+
+graph.d_separated('Rain', 'Sprinkler')                     # True: two independent causes
+graph.active_path('Rain', 'Sprinkler', given='GrassWet')   # ['Rain', 'GrassWet', 'Sprinkler']
+```
+
+Seeing the effect connects its causes: if the grass is wet and it didn't rain, the sprinkler was probably on. Graph questions need only the arrows, no CPTs.
+
 ## Reference
 
 | | |
@@ -162,6 +186,8 @@ def test_beliefs():
 | `rank_observations(target, evidence=None, do=None, candidates=None)` | `[(variable, bits), ...]` |
 | `sensitivity(text)` | `[(CPT entry, change in the answer per unit change), ...]` |
 | `d_separated(x, y, given=())` | whether the graph makes x and y independent given `given` |
+| `active_path(x, y, given=())` | a shortest route that connects them, or `None` |
+| `diff(new, queries=None, threshold=0.01)` | what changed from this network to `new` |
 | `variables`, `states`, `parents`, `values(v)` | inspect the network |
 
 A `Distribution` also has pgmpy's `DiscreteFactor` attributes (`variables`, `cardinality`, `values`, `state_names`, `get_value`) and prints the same table.

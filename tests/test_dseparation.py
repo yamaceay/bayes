@@ -113,3 +113,95 @@ def test_arguments():
         m.d_separated('A', 'B', given='A')
     with pytest.raises(ValueError, match='at least one'):
         m.d_separated([], 'B')
+
+
+# active_path: SEMANTICS.md §5
+
+def brute_active_trails(specs, xs, ys, zs):
+    """Every active simple trail from X to Y, by enumerating simple paths in
+    the skeleton and checking Def. 3.6 directly."""
+    parents = {v: set(s['parents']) for v, s in specs.items()}
+    neighbours = {v: set(parents[v]) for v in specs}
+    for v in specs:
+        for p in parents[v]:
+            neighbours[p].add(v)
+    descendants_or_self = {}
+    for v in specs:
+        seen, stack = set(), [v]
+        while stack:
+            u = stack.pop()
+            if u not in seen:
+                seen.add(u)
+                stack.extend(c for c in specs if u in parents[c])
+        descendants_or_self[v] = seen
+
+    def active(trail):
+        for a, b, c in zip(trail, trail[1:], trail[2:]):
+            collider = a in parents[b] and c in parents[b]
+            if collider and not (descendants_or_self[b] & set(zs)):
+                return False
+            if not collider and b in zs:
+                return False
+        return True
+
+    found = []
+
+    def extend(trail):
+        if trail[-1] in ys:
+            if active(trail):
+                found.append(list(trail))
+            return
+        for n in sorted(neighbours[trail[-1]]):
+            if n not in trail and n not in xs:
+                trail.append(n)
+                if active(trail[-3:]) if len(trail) >= 3 else True:
+                    extend(trail)
+                trail.pop()
+
+    for x in xs:
+        extend([x])
+    return found
+
+
+def is_trail(specs, path):
+    parents = {v: set(s['parents']) for v, s in specs.items()}
+    return len(set(path)) == len(path) and all(a in parents[b] or b in parents[a] for a, b in zip(path, path[1:]))
+
+
+@pytest.mark.parametrize('seed', range(300))
+def test_active_path_is_a_shortest_active_trail(seed):
+    rng = np.random.default_rng(21000 + seed)
+    specs, names, _ = random_specs(rng, n_min=3, n_max=8, max_card=2)
+    model = BayesNet(specs)
+    for _ in range(5):
+        x, y, z = random_sets(rng, names)
+        if not y:
+            continue
+        trails = brute_active_trails(specs, set(x), set(y), set(z))
+        path = model.active_path(x, y, given=z)
+        if not trails:
+            assert path is None
+            assert model.d_separated(x, y, given=z)
+            continue
+        assert path is not None and not model.d_separated(x, y, given=z)
+        assert path[0] in x and path[-1] in y and is_trail(specs, path)
+        assert path in trails  # active
+        assert len(path) == min(len(t) for t in trails)
+
+
+def test_active_path_textbook():
+    net = BayesNet({'Rain': [], 'Sprinkler': [], 'GrassWet': ['Rain', 'Sprinkler'], 'Shoes': 'GrassWet'})
+    assert net.active_path('Rain', 'Sprinkler') is None
+    assert net.active_path('Rain', 'Sprinkler', given='GrassWet') == ['Rain', 'GrassWet', 'Sprinkler']
+    assert net.active_path('Rain', 'Sprinkler', given='Shoes') == ['Rain', 'GrassWet', 'Sprinkler']
+    assert net.active_path('Rain', 'Shoes') == ['Rain', 'GrassWet', 'Shoes']
+    assert net.active_path('Rain', 'Shoes', given='GrassWet') is None
+    assert net.active_path(['Rain', 'GrassWet'], 'Shoes') == ['GrassWet', 'Shoes']
+
+
+def test_active_path_argument_errors():
+    net = BayesNet({'A': [], 'B': 'A'})
+    with pytest.raises(ValueError, match='unknown'):
+        net.active_path('A', 'C')
+    with pytest.raises(ValueError, match='overlap'):
+        net.active_path('A', 'B', given='A')

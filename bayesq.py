@@ -16,16 +16,19 @@ variable elimination over numpy arrays.
 """
 from __future__ import annotations
 
+import argparse
+import collections
 import gzip
 import itertools
 import math
 import os
 import re
+import sys
 from typing import Any, Dict, Iterable, List, Mapping, Sequence, Tuple
 
 import numpy as np
 
-__all__ = ["BayesNet", "Distribution", "Explanation"]
+__all__ = ["BayesNet", "Diff", "Distribution", "Explanation"]
 
 State = Any  # a str or an int
 _Table = Tuple[Tuple[str, ...], np.ndarray]  # (variables, array with one axis per variable)
@@ -93,6 +96,41 @@ class Distribution:
 
     def __repr__(self) -> str:
         return f"<Distribution {self.notation}: {self.to_dict()}>"
+
+
+class _ImpossibleEvidence(ValueError):
+    """The evidence has probability 0 (a ValueError for users)."""
+
+
+class Diff:
+    """What changed between two versions of a network (SEMANTICS.md §13)."""
+
+    def __init__(self, structure: List[str], conclusions: List[Tuple[str, float | None, float | None]],
+                 threshold: float):
+        self.structure = structure
+        self.conclusions = conclusions
+        self.threshold = threshold
+
+    def __bool__(self) -> bool:
+        return bool(self.structure or self.conclusions)
+
+    def __str__(self) -> str:
+        if not self:
+            return f"no differences (no conclusion moved by more than {self.threshold:g})"
+        lines = []
+        if self.structure:
+            lines += ["Structure:"] + [f"  {line}" for line in self.structure]
+        if self.conclusions:
+            width = max(len(text) for text, _, _ in self.conclusions)
+            lines.append(f"Conclusions that moved by more than {self.threshold:g}:")
+            for text, old, new in self.conclusions:
+                shown = lambda p: "impossible" if p is None else f"{p:.4f}"
+                change = f"  ({new - old:+.4f})" if old is not None and new is not None else ""
+                lines.append(f"  {text:<{width}}  {shown(old)} -> {shown(new)}{change}")
+        return "\n".join(lines)
+
+    def __repr__(self) -> str:
+        return f"<Diff: {len(self.structure)} structure changes, {len(self.conclusions)} conclusions moved>"
 
 
 class Explanation:
@@ -426,18 +464,100 @@ class BayesNet:
         order = {name: i for i, (name, _) in enumerate(results)}
         return sorted(results, key=lambda r: (-round(abs(r[1]), 12), order[r[0]]))
 
+    def diff(self, new: BayesNet, queries: Sequence[str] | None = None, threshold: float = 0.01) -> Diff:
+        """What changed from this network to `new`: structure and CPT entries,
+        and the conclusions (by default every P(X=x)) that moved by more than
+        `threshold` (SEMANTICS.md §13)."""
+        old = self
+        structure = [f"- {v}" for v in old._parents if v not in new._parents]
+        structure += [f"+ {v}" for v in new._parents if v not in old._parents]
+        for v in old._parents:
+            if v not in new._parents:
+                continue
+            if old._states[v] != new._states[v]:
+                structure.append(f"~ {v}: states {old._states[v]} -> {new._states[v]}")
+            if set(old._parents[v]) != set(new._parents[v]):
+                structure.append(f"~ {v}: parents {old._parents[v]} -> {new._parents[v]}")
+            if old._states[v] != new._states[v] or set(old._parents[v]) != set(new._parents[v]):
+                continue
+            changed = [p for p in old._parents[v] if old._states[p] != new._states[p]]
+            if changed:
+                structure.append(f"~ {v}: CPT not compared (the states of {changed[0]} changed)")
+                continue
+            if old._cpts[v] is None or new._cpts[v] is None:
+                if (old._cpts[v] is None) != (new._cpts[v] is None):
+                    structure.append(f"~ {v}: CPT {'added' if old._cpts[v] is None else 'removed'}")
+                continue
+            parents = old._parents[v]
+            old_flat = old.values(v)
+            new_table = new._cpts[v][1]
+            new_axes = [new._parents[v].index(p) + 1 for p in parents]
+            new_aligned = np.transpose(new_table, [0, *new_axes]).reshape(old_flat.shape)
+            combos = itertools.product(*[old._states[p] for p in parents])
+            for col, combo in enumerate(combos):
+                cond = ", ".join(f"{p}={s}" for p, s in zip(parents, combo))
+                for x, state in enumerate(old._states[v]):
+                    a, b = old_flat[x, col], new_aligned[x, col]
+                    if abs(a - b) > 1e-12:
+                        name = f"P({v}={state}" + (f" | {cond})" if cond else ")")
+                        structure.append(f"~ {name}: {a:.6g} -> {b:.6g}")
+
+        if queries is None:
+            queries = [v for v in old._parents if v in new._parents and old._states[v] == new._states[v]]
+        candidates = []
+        for text in queries:
+            results = []
+            for which, net in (("old", old), ("new", new)):
+                try:
+                    targets, assignment, evidence, do = net._parse(text)
+                    try:
+                        dist = net._query(targets, evidence, do or None)
+                    except _ImpossibleEvidence:
+                        dist = None
+                except ValueError as error:
+                    raise ValueError(f"query {text!r} in the {which} network: {error}") from None
+                results.append((targets, assignment, evidence, do, dist))
+            targets, assignment, evidence, do, _ = results[0]
+            cond = _conditions_text(do, evidence)
+            if assignment:
+                points = [tuple(assignment[t] for t in targets)]
+            else:
+                points = list(itertools.product(*[old._states[t] for t in targets]))
+            for point in points:
+                label = ", ".join(f"{t}={s}" for t, s in zip(targets, point))
+                values = [None if r[4] is None else float(r[4].get_value(**dict(zip(targets, point))))
+                          for r in results]
+                candidates.append((f"P({label}" + (f" | {cond})" if cond else ")"), *values))
+
+        def moved(c):
+            _, a, b = c
+            return (a is None) != (b is None) or (a is not None and round(abs(b - a), 12) > threshold)
+
+        def size(c):
+            _, a, b = c
+            return (0, 0.0) if a is None or b is None else (1, -round(abs(b - a), 12))
+
+        conclusions = sorted([c for c in candidates if moved(c)], key=size)
+        return Diff(structure, conclusions, threshold)
+
     def d_separated(self, x: Sequence[str] | str, y: Sequence[str] | str,
                     given: Sequence[str] | str = ()) -> bool:
         """Whether x and y are d-separated by `given` in the graph. True means
         x and y are independent given `given` for any CPTs (SEMANTICS.md §5)."""
+        return self.active_path(x, y, given) is None
+
+    def active_path(self, x: Sequence[str] | str, y: Sequence[str] | str,
+                    given: Sequence[str] | str = ()) -> List[str] | None:
+        """A shortest active trail from x to y given `given`, as a list of
+        variables, or None if they are d-separated (SEMANTICS.md §5)."""
         xs, ys, zs = _as_list(x), _as_list(y), _as_list(given)
         if not xs or not ys:
-            raise ValueError("d_separated() needs at least one variable on each side")
+            raise ValueError("needs at least one variable on each side")
         for name in [*xs, *ys, *zs]:
             self._require_variable(name)
         if len(set(xs) | set(ys) | set(zs)) != len(xs) + len(ys) + len(zs):
             raise ValueError(f"x, y and given must not overlap: {xs}, {ys}, {zs}")
-        return not (_reachable(set(xs), set(zs), self._parents, self._children) & set(ys))
+        return _active_path(xs, set(ys), set(zs), self._parents, self._children)
 
     # Internals
 
@@ -543,7 +663,7 @@ class BayesNet:
         if not total > 0:
             shown = _conditions_text({k: self._states[k][v] for k, v in do.items()},
                                      {k: self._states[k][v] for k, v in evidence.items()})
-            raise ValueError(f"the evidence {shown} is impossible in this network (probability 0)")
+            raise _ImpossibleEvidence(f"the evidence {shown} is impossible in this network (probability 0)")
         return table / total
 
     def _relevant(self, query: Iterable[str], evidence: Iterable[str], do: Mapping[str, Any]) -> set:
@@ -807,9 +927,11 @@ def _elimination_cost(var: str, factors: List[_Table], states: Dict[str, List[St
     return int(np.prod([len(states[v]) for v in scope]))
 
 
-def _reachable(xs: set, zs: set, parents: Dict[str, List[str]], children: Dict[str, List[str]]) -> set:
-    """Nodes reachable from xs by an active trail given zs
-    (Koller & Friedman 2009, Algorithm 3.1)."""
+def _active_path(xs: List[str], ys: set, zs: set, parents: Dict[str, List[str]],
+                 children: Dict[str, List[str]]) -> List[str] | None:
+    """A shortest active trail from xs to ys given zs: breadth-first search
+    over the reachability states of Koller & Friedman (2009), Algorithm 3.1.
+    A shortest active walk never repeats a node, so it is a trail."""
     ancestors_of_z, stack = set(), list(zs)
     while stack:
         v = stack.pop()
@@ -817,24 +939,35 @@ def _reachable(xs: set, zs: set, parents: Dict[str, List[str]], children: Dict[s
             ancestors_of_z.add(v)
             stack.extend(parents[v])
 
-    reachable, visited = set(), set()
-    stack = [(x, "up") for x in xs]  # "up": arrived from a child; "down": from a parent
-    while stack:
-        node, direction = stack.pop()
-        if (node, direction) in visited:
-            continue
-        visited.add((node, direction))
-        if node not in zs:
-            reachable.add(node)
+    # A state is (node, "up") when the walk arrived from a child (or starts
+    # there), (node, "down") when it arrived from a parent.
+    came_from: Dict[tuple, tuple | None] = {}
+    queue = collections.deque()
+    for x in xs:
+        came_from[(x, "up")] = None
+        queue.append((x, "up"))
+    while queue:
+        state = queue.popleft()
+        node, direction = state
+        if node in ys:
+            path = []
+            while state is not None:
+                path.append(state[0])
+                state = came_from[state]
+            return path[::-1]
         if direction == "up" and node not in zs:
-            stack += [(p, "up") for p in parents[node]]
-            stack += [(c, "down") for c in children[node]]
+            nexts = [(p, "up") for p in parents[node]] + [(c, "down") for c in children[node]]
         elif direction == "down":
-            if node not in zs:
-                stack += [(c, "down") for c in children[node]]
+            nexts = [(c, "down") for c in children[node]] if node not in zs else []
             if node in ancestors_of_z:  # a v-structure opened by evidence at or below it
-                stack += [(p, "up") for p in parents[node]]
-    return reachable
+                nexts += [(p, "up") for p in parents[node]]
+        else:
+            nexts = []
+        for nxt in nexts:
+            if nxt not in came_from:
+                came_from[nxt] = state
+                queue.append(nxt)
+    return None
 
 
 def _require_acyclic(nodes: List[str], edges: List[tuple]) -> None:
@@ -1219,3 +1352,35 @@ def _parse_bn(text: str) -> Dict[str, Dict[str, Any]]:
             values.append(probs)
         spec[var] = {"states": states, "parents": order, "values": np.array(values).T.tolist()}
     return spec
+
+
+# The command line
+
+def _read_network(path: str) -> BayesNet:
+    return BayesNet.read_bif(path) if path.lower().endswith(".bif") else BayesNet.read_bn(path)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """`bayesq diff OLD NEW [-q QUERY]... [--threshold T]` (SEMANTICS.md §13)."""
+    parser = argparse.ArgumentParser(prog="bayesq", description="Tools for Bayesian networks.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    diff = commands.add_parser("diff", help="show what changed between two versions of a network")
+    diff.add_argument("old", help="a .bn or .bif file")
+    diff.add_argument("new", help="a .bn or .bif file")
+    diff.add_argument("-q", "--query", action="append", dest="queries", metavar="QUERY",
+                      help='a query to compare, like "Rain=yes | GrassWet=wet" (repeatable); '
+                           "default: every P(X=x)")
+    diff.add_argument("--threshold", type=float, default=0.01,
+                      help="list conclusions that moved by more than this (default 0.01)")
+    args = parser.parse_args(argv)
+    try:
+        result = _read_network(args.old).diff(_read_network(args.new), args.queries, args.threshold)
+    except (ValueError, OSError) as error:
+        print(f"bayesq: {error}", file=sys.stderr)
+        return 2
+    print(result)
+    return 1 if result else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

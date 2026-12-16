@@ -19,8 +19,10 @@ net.explain("A=a", evidence, do=...)          # §9: what moved the belief
 net.rank_observations(target, evidence)       # §10: what to observe next
 net.sensitivity("A=a | B=b")                # §11: which CPT numbers matter
 net.d_separated(x, y, given=z)                # §5
+net.active_path(x, y, given=z)                # §5: why they are not
 BayesNet.read_bif(path)                       # §7
 BayesNet.read_bn(path), net.to_bn()            # §12: the plain-text format
+old.diff(new), bayesq diff old.bn new.bn       # §13: what changed between two versions
 ```
 
 ## 1. Network
@@ -186,9 +188,26 @@ with the reachability algorithm (Koller & Friedman, Alg. 3.1).
   independent.
 - X, Y and Z must be disjoint and X, Y non-empty (`ValueError`).
 
+`net.active_path(X, Y, given=Z)` → `list` of variable names, or `None`
+
+Shows why X and Y are *not* d-separated: a **shortest active trail** from a
+node in X to a node in Y, as the list of nodes along it. `None` exactly when
+`d_separated(X, Y, given=Z)` is True. The same argument rules apply.
+
+- A **trail** is a sequence of distinct nodes, each joined to the next by an
+  edge in either direction. It is **active** given Z when every node in its
+  interior is either a collider (both neighbours on the trail are its
+  parents) that is in Z or has a descendant in Z, or a non-collider not in Z
+  (Koller & Friedman, Def. 3.6).
+- **Shortest**: no active trail between X and Y has fewer edges. When there
+  are several, which one is returned is deterministic but unspecified.
+- The direction of each edge is in the graph: `['Rain', 'GrassWet',
+  'Sprinkler']` reads Rain → GrassWet ← Sprinkler.
+
 Tests: `test_dseparation.py` (`networkx.is_d_separator`, textbook
 chain/fork/collider cases, and d-separation implying numerical independence
-in the brute-force joint).
+in the brute-force joint; for `active_path`, enumeration of every simple
+trail in the skeleton).
 
 ## 6. Probability strings
 
@@ -394,3 +413,49 @@ cannot be written.
 Tests: `test_bn.py` (a hand-written file against the same network built from
 a dict, exact round trips on random networks with str and int states and on
 all 24 bnlearn networks, and one test per error).
+
+## 13. Comparing two versions of a network
+
+`old.diff(new, queries=None, threshold=0.01)` → a `Diff`, and on the command
+line `bayesq diff OLD NEW [-q QUERY]... [--threshold T]`, where each file is
+read as BIF if its name ends in `.bif` and as `.bn` (§12) otherwise.
+
+**Structure** (`diff.structure`, a list of lines):
+
+- `- X` for a variable only in old, in old's order; then `+ X` for one only
+  in new, in new's order.
+- For each variable in both, in old's order:
+  - `~ X: states [...] -> [...]` if its states differ (as lists);
+  - `~ X: parents [...] -> [...]` if its parents differ (as sets; order alone
+    is not a change);
+  - otherwise, if a parent's states differ, `~ X: CPT not compared (the
+    states of P changed)`, naming the first such parent;
+  - otherwise one line `~ P(X=x | A=a, ...): old -> new` for every CPT entry
+    whose values differ by more than 1e-12, in column order of old's parent
+    order, then state order; entries are matched by state names.
+
+**Conclusions** (`diff.conclusions`, a list of `(text, old, new)`):
+
+- Without `queries`: `P(X=x)` for every state of every variable in both with
+  the same states, in old's order.
+- With `queries` (strings as in §6, without the `P(...)` wrapper or with
+  it): each query's result is expanded into one point query per entry of
+  its `Distribution`, written `P(A=a, B=b | conditions)`, with conditions as
+  `do(...)` first, then evidence, in the order given. A query that is not
+  valid in one of the networks is a `ValueError` saying which one.
+- `old`/`new` are the probabilities in each network, or `None` when the
+  evidence is impossible there.
+- Listed: those where exactly one side is `None`, or both are numbers with
+  |new - old| > `threshold`. Sorted by |new - old| largest first (a `None`
+  side counts as larger than any number), ties in query order. Differences
+  are rounded to 12 decimal places first, so floating-point noise never
+  counts as a change.
+
+`bool(diff)` is True when structure or conclusions is non-empty. `str(diff)`
+is a readable report. The command prints it and exits with 0 when the
+networks have no differences, 1 when they do and 2 on an error (bad file,
+bad query), with the message on stderr.
+
+Tests: `test_diff.py` (conclusions against brute force in both networks,
+each structure rule on hand-made pairs, threshold and sorting, the command's
+output and exit codes).
