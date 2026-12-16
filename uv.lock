@@ -42,19 +42,25 @@ name = "bayesq"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
-    { name = "pgmpy" },
+    { name = "numpy" },
 ]
 
 [package.dev-dependencies]
 dev = [
+    { name = "networkx" },
+    { name = "pgmpy" },
     { name = "pytest" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "pgmpy", specifier = ">=1.0,<2" }]
+requires-dist = [{ name = "numpy", specifier = ">=1.26" }]
 
 [package.metadata.requires-dev]
-dev = [{ name = "pytest", specifier = ">=8" }]
+dev = [
+    { name = "networkx", specifier = ">=3.4" },
+    { name = "pgmpy", specifier = ">=1.0,<2" },
+    { name = "pytest", specifier = ">=8" },
+]
 
 [[package]]
 name = "click"

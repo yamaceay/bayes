@@ -1,5 +1,6 @@
 """Regression tests: one per bug in the review, plus the known-good answers."""
-import warnings
+import subprocess
+import sys
 
 import pytest
 
@@ -198,9 +199,6 @@ def test_empty_query(model):
 # Importing the library must not change the host program's warning filters.
 
 def test_import_leaves_warning_filters_alone():
-    before = list(warnings.filters)
-    import importlib
-
-    import bayesq
-    importlib.reload(bayesq)
-    assert warnings.filters == before
+    code = ("import warnings, numpy; before = list(warnings.filters); import bayesq; "
+            "assert warnings.filters == before")
+    subprocess.run([sys.executable, '-c', code], check=True)
