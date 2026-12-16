@@ -5,6 +5,9 @@ what changed between releases.
 
 ## Unreleased
 
+- `scripts/release.sh --prerelease vX.Y.Z-label` makes a GitHub pre-release
+  that stays off PyPI; the publish workflow skips pre-releases.
+
 ## 0.3.0 (2026-12-16)
 
 - `bayesq mcp [PATH ...]`: an MCP server that lets AI agents list, describe,

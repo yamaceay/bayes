@@ -1,17 +1,21 @@
 name: publish
 
 # Uploads the package to PyPI when a GitHub release is published
-# (scripts/release.sh creates it). Uses PyPI trusted publishing, so no token
+# (scripts/release.sh creates it). Pre-releases are skipped: they stay on
+# GitHub only (scripts/release.sh --prerelease TAG). Uses PyPI trusted publishing, so no token
 # is stored. One-time setup on pypi.org: Account -> Publishing -> add a
 # GitHub publisher: project bayesq, owner yamaceay, repository bayes,
 # workflow publish.yml, environment pypi.
 
 on:
   release:
-    types: [published]
+    # "released": a full release is published, or a pre-release is turned into
+    # one. Publishing a pre-release does not trigger this.
+    types: [released]
 
 jobs:
   pypi:
+    if: ${{ !github.event.release.prerelease }}
     runs-on: ubuntu-latest
     environment:
       name: pypi
