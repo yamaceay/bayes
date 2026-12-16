@@ -106,3 +106,14 @@ def test_inspection():
     assert net.parents == {'Rain': [], 'Wet': ['Rain']}
     np.testing.assert_allclose(net.values('Wet'), [[0.9, 0.2], [0.1, 0.8]])
     np.testing.assert_allclose(net.values('Rain'), [[0.8], [0.2]])
+
+
+def test_impossible_evidence_is_public_and_a_value_error():
+    import bayesq
+    from bayesq import ImpossibleEvidence
+    assert 'ImpossibleEvidence' in bayesq.__all__ and issubclass(ImpossibleEvidence, ValueError)
+    net = BayesNet({'A': {'states': ['x', 'y'], 'cpt': [1.0, 0.0]}, 'B': {'states': [0, 1], 'parents': 'A', 'cpt': {'x': {1: 0.5}, 'y': {1: 0.5}}}})
+    for call in [lambda: net.P('B=1 | A=y'), lambda: net.predict('B', {'A': 'y'}),
+                 lambda: net.explain('B=1', {'A': 'y'}), lambda: net.rank_observations('B', {'A': 'y'})]:
+        with pytest.raises(ImpossibleEvidence, match='impossible'):
+            call()

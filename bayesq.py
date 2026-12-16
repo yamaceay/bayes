@@ -29,12 +29,13 @@ from typing import Any, Dict, Iterable, List, Mapping, Sequence, Tuple
 
 import numpy as np
 
-__all__ = ["BayesNet", "Decision", "Diff", "Distribution", "DynamicBayesNet", "Explanation"]
+__all__ = ["BayesNet", "Decision", "Diff", "Distribution", "DynamicBayesNet", "Explanation", "ImpossibleEvidence"]
 
 State = Any  # a str or an int
 _Table = Tuple[Tuple[str, ...], np.ndarray]  # (variables, array with one axis per variable)
 _SPEC_KEYS = {"parents", "states", "cpt", "values"}
-MAX_EXPLAIN_ITEMS = 12
+MAX_EXPLAIN_ITEMS = 12        # exact Shapley values up to this many evidence items
+DEFAULT_EXPLAIN_SAMPLES = 200  # sampled orders beyond it
 
 
 # Results
@@ -99,8 +100,9 @@ class Distribution:
         return f"<Distribution {self.notation}: {self.to_dict()}>"
 
 
-class _ImpossibleEvidence(ValueError):
-    """The evidence has probability 0 (a ValueError for users)."""
+class ImpossibleEvidence(ValueError):
+    """The evidence has probability 0, so conditioning on it is undefined
+    (SEMANTICS.md §2). A ValueError, so either name catches it."""
 
 
 class Diff:
@@ -155,24 +157,38 @@ class Decision:
 
 
 class Explanation:
-    """How each evidence item moved the belief in one target state, in bits
-    of log-odds (SEMANTICS.md §9)."""
+    """How each evidence item moved the belief in one target state: in bits
+    of log-odds, or in probability for a sure belief (SEMANTICS.md §9)."""
 
     def __init__(self, target: str, conditions: str, prior: float, posterior: float, total_bits: float,
-                 contributions: Dict[str, float], shown: Dict[str, str]):
+                 contributions: Dict[str, float], shown: Dict[str, str], unit: str = "bits",
+                 total: float | None = None, stderr: Dict[str, float] | None = None):
         self.target = target
         self.prior = prior
         self.posterior = posterior
+        self.unit = unit
         self.total_bits = total_bits
+        self.total = total_bits if total is None else total
         self.contributions = dict(sorted(contributions.items(), key=lambda kv: -abs(kv[1])))
+        self.stderr = None if stderr is None else {k: stderr[k] for k in self.contributions}
         self._conditions = conditions
         self._shown = shown
 
+    def _amount(self, x: float) -> str:
+        return f"{x:+.2f} bits" if self.unit == "bits" else f"{100 * x:+.1f} percentage points"
+
     def __str__(self) -> str:
         head = f"P({self.target}{self._conditions}) went from {self.prior:.1%} to {self.posterior:.1%}" \
-               f" ({self.total_bits:+.2f} bits)"
+               f" ({self._amount(self.total)})"
+        if self.stderr is not None:
+            head += f", estimated from sampled orders"
         width = max((len(self._shown[k]) for k in self.contributions), default=0)
-        lines = [f"  {self._shown[k]:<{width}}  {bits:+.2f} bits" for k, bits in self.contributions.items()]
+        lines = []
+        for k, x in self.contributions.items():
+            line = f"  {self._shown[k]:<{width}}  {self._amount(x)}"
+            if self.stderr is not None:
+                line += f" (± {self._amount(self.stderr[k]).lstrip('+')})"
+            lines.append(line)
         return "\n".join([head, *lines])
 
     def __repr__(self) -> str:
@@ -359,13 +375,18 @@ class BayesNet:
         variables = list(self._parents)
         shapes = {v: [len(states[u]) for u in [v, *self._parents[v]]] for v in variables}
 
+        unseen: Dict[str, np.ndarray] = {}
+
         def m_step(counts: Dict[str, np.ndarray]) -> Dict[str, np.ndarray]:
             out = {}
+            unseen.clear()
             for v, c in counts.items():
                 k = c.shape[0]
                 totals = c.sum(axis=0) + k * pseudo_count
                 with np.errstate(invalid="ignore", divide="ignore"):
                     out[v] = np.where(totals > 0, (c + pseudo_count) / totals, 1.0 / k)
+                if self._parents[v] and (totals == 0).any():
+                    unseen[v] = totals == 0
             return out
 
         if all(x is not None for key in coded for x in key):   # complete data: plain counting
@@ -378,6 +399,13 @@ class BayesNet:
         else:
             tables = self._em(variables, states, shapes, coded, m_step, max_iter, tol, seed)
 
+        for v, mask in unseen.items():   # the last M-step's columns with nothing to go on
+            parents = self._parents[v]
+            first = next(zip(*np.nonzero(mask)))
+            example = ", ".join(f"{u}={states[u][i]}" for u, i in zip(parents, first))
+            warnings.warn(f"{v!r}: {int(mask.sum())} of {mask.size} parent combinations never appear in the data "
+                          f"(e.g. {example}), so they get the uniform distribution; pass pseudo_count > 0 or "
+                          "more data", UserWarning, stacklevel=2)
         self._states = states
         self._cpts = {v: _cpt(v, tables[v].reshape(shapes[v][0], -1), self._parents[v], states) for v in variables}
         return self
@@ -455,7 +483,22 @@ class BayesNet:
         targets = _as_list(target)
         batch = _batch(evidence)
         if batch is not None:
-            return [self._query(targets, _clean(row, targets), do) for row in batch]
+            answers: Dict[Any, Distribution] = {}
+            out = []
+            for row in batch:
+                row = _clean(row, targets)
+                try:
+                    key = frozenset(row.items()) if isinstance(row, Mapping) else None
+                except TypeError:   # an unhashable value: the query reports it
+                    key = None
+                if key is None:
+                    out.append(self._query(targets, row, do))
+                    continue
+                if key not in answers:
+                    answers[key] = self._query(targets, row, do)
+                d = answers[key]
+                out.append(Distribution(d.variables, d.values.copy(), d.state_names, d.notation))
+            return out
         return self._query(targets, evidence, do)
 
     def predict(self, target: str | Sequence[str], evidence: Any = None,
@@ -475,40 +518,61 @@ class BayesNet:
         return dist.get_value(**assignment) if assignment else dist
 
     def explain(self, target: str, evidence: Mapping[str, State] | None = None,
-                do: Mapping[str, State] | None = None) -> Explanation:
+                do: Mapping[str, State] | None = None, samples: int | None = None,
+                seed: int = 0) -> Explanation:
         """Split the change in belief in `target` ("Var=state") among the
-        evidence items: Shapley values in bits of log-odds (SEMANTICS.md §9)."""
+        evidence items: Shapley values in bits of log-odds, or in probability
+        for a sure belief; exact up to 12 items, sampled beyond (SEMANTICS.md §9)."""
         if len(_split_top(target, ",")) > 1 or "|" in target:
             raise ValueError(f"explain() needs one target like 'Rain=yes'; got {target!r}")
         var, state = self._parse_item(target, target)
         if state is None:
             raise ValueError(f"explain() needs a target state, like {var}={self._states[var][0]}")
+        if samples is not None and (isinstance(samples, bool) or not isinstance(samples, (int, np.integer))
+                                    or samples < 1):
+            raise ValueError(f"samples must be an int >= 1 or None; got {samples!r}")
         evidence = _clean(evidence or {}, [])
         posterior = self._query([var], evidence, do)[state]  # also validates the arguments
-        if not 0 < posterior < 1:
-            raise ValueError(f"P({target} | evidence) is {posterior}: a certain belief has no finite log-odds")
-        items = list(evidence)
+        sure = not 0 < posterior < 1
+        position = {v: i for i, v in enumerate(self._parents)}
+        items = sorted(evidence, key=lambda k: position[k])
         n = len(items)
-        if n > MAX_EXPLAIN_ITEMS:
-            raise ValueError(f"explain() handles at most {MAX_EXPLAIN_ITEMS} evidence items exactly; got {n}")
 
-        logodds = {}
-        for mask in range(1 << n):
-            subset = {items[i]: evidence[items[i]] for i in range(n) if mask >> i & 1}
-            p = self._query([var], subset, do)[state]
-            logodds[mask] = math.log2(p / (1 - p))
-        weight = [math.factorial(s) * math.factorial(n - s - 1) / math.factorial(n) for s in range(n)]
-        contributions = {}
-        for i, item in enumerate(items):
-            contributions[item] = sum(
-                weight[bin(mask).count("1")] * (logodds[mask | 1 << i] - logodds[mask])
-                for mask in range(1 << n) if not mask >> i & 1
-            )
+        memo: Dict[int, float] = {}
+
+        def v(mask: int) -> float:
+            if mask not in memo:
+                p = self._query([var], {items[i]: evidence[items[i]] for i in range(n) if mask >> i & 1}, do)[state]
+                memo[mask] = p if sure else math.log2(p / (1 - p))
+            return memo[mask]
+
+        stderr = None
+        if samples is None and n <= MAX_EXPLAIN_ITEMS:
+            weight = [math.factorial(k) * math.factorial(n - k - 1) / math.factorial(n) for k in range(n)]
+            contributions = {
+                item: sum(weight[bin(mask).count("1")] * (v(mask | 1 << i) - v(mask))
+                          for mask in range(1 << n) if not mask >> i & 1)
+                for i, item in enumerate(items)}
+        else:
+            samples = samples or DEFAULT_EXPLAIN_SAMPLES
+            rng = np.random.default_rng(seed)
+            draws = np.zeros((samples, n))
+            for row in range(samples):
+                mask = 0
+                for i in rng.permutation(n):
+                    before = v(mask)
+                    mask |= 1 << int(i)
+                    draws[row, i] = v(mask) - before
+            contributions = dict(zip(items, draws.mean(axis=0).tolist()))
+            spread = draws.std(axis=0, ddof=1) / math.sqrt(samples) if samples > 1 else np.zeros(n)
+            stderr = dict(zip(items, spread.tolist()))
         prior = self._query([var], {}, do)[state]
         conditions = f" | {_conditions_text(do, {})}" if do else ""
-        shown = {k: f"{k}={v}" for k, v in evidence.items()}
-        total = logodds[(1 << n) - 1] - logodds[0]  # v(N) - v(empty), computed directly
-        return Explanation(f"{var}={state}", conditions, prior, posterior, total, contributions, shown)
+        shown = {k: f"{k}={evidence[k]}" for k in items}
+        total = v((1 << n) - 1) - v(0)  # v(N) - v(empty), computed directly
+        total_bits = (math.inf if posterior == 1 else -math.inf) if sure else total
+        return Explanation(f"{var}={state}", conditions, prior, posterior, total_bits, contributions, shown,
+                           unit="probability" if sure else "bits", total=total, stderr=stderr)
 
     def rank_observations(self, target: str, evidence: Mapping[str, State] | None = None,
                           do: Mapping[str, State] | None = None,
@@ -620,7 +684,7 @@ class BayesNet:
                     targets, assignment, evidence, do = net._parse(text)
                     try:
                         dist = net._query(targets, evidence, do or None)
-                    except _ImpossibleEvidence:
+                    except ImpossibleEvidence:
                         dist = None
                 except ValueError as error:
                     raise ValueError(f"query {text!r} in the {which} network: {error}") from None
@@ -871,7 +935,7 @@ class BayesNet:
         if not total > 0:
             shown = _conditions_text({k: self._states[k][v] for k, v in do.items()},
                                      {k: self._states[k][v] for k, v in evidence.items()})
-            raise _ImpossibleEvidence(f"the evidence {shown} is impossible in this network (probability 0)")
+            raise ImpossibleEvidence(f"the evidence {shown} is impossible in this network (probability 0)")
         return table / total
 
     def _relevant(self, query: Iterable[str], evidence: Iterable[str], do: Mapping[str, Any]) -> set:
@@ -1807,7 +1871,7 @@ def _read_network(path: str) -> BayesNet:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """`bayesq diff OLD NEW [-q QUERY]... [--threshold T]` (SEMANTICS.md §13)."""
+    """The `bayesq` command: diff, query and explain (SEMANTICS.md §13)."""
     parser = argparse.ArgumentParser(prog="bayesq", description="Tools for Bayesian networks.")
     commands = parser.add_subparsers(dest="command", required=True)
     diff = commands.add_parser("diff", help="show what changed between two versions of a network")
@@ -1818,14 +1882,40 @@ def main(argv: Sequence[str] | None = None) -> int:
                            "default: every P(X=x)")
     diff.add_argument("--threshold", type=float, default=0.01,
                       help="list conclusions that moved by more than this (default 0.01)")
+    query = commands.add_parser("query", help='answer a query, like "Rain=yes | GrassWet=wet"')
+    query.add_argument("file", help="a .bn or .bif file")
+    query.add_argument("query", help='a query in Bayes notation; do(...) allowed')
+    explain = commands.add_parser("explain", help="show how much each piece of evidence moved a belief")
+    explain.add_argument("file", help="a .bn or .bif file")
+    explain.add_argument("query", help='a target state and its evidence, like "Rain=yes | GrassWet=wet"')
+    explain.add_argument("--samples", type=int, default=None,
+                         help="estimate from this many sampled orders (default: exact up to 12 items)")
+    explain.add_argument("--seed", type=int, default=0, help="seed for sampling (default 0)")
     args = parser.parse_args(argv)
     try:
-        result = _read_network(args.old).diff(_read_network(args.new), args.queries, args.threshold)
+        if args.command == "diff":
+            result = _read_network(args.old).diff(_read_network(args.new), args.queries, args.threshold)
+            print(result)
+            return 1 if result else 0
+        net = _read_network(args.file)
+        if args.command == "query":
+            answer = net.P(args.query)
+            if isinstance(answer, Distribution):
+                print(answer)
+            else:
+                text = args.query.strip()
+                print(f"{text if text.startswith('P(') else f'P({text})'} = {answer:.4f}")
+            return 0
+        targets, assignment, evidence, do = net._parse(args.query)
+        if len(targets) != 1 or not assignment:
+            raise ValueError(f'explain needs one target state and its evidence, like "Rain=yes | GrassWet=wet"; '
+                             f"got {args.query!r}")
+        target = f"{targets[0]}={assignment[targets[0]]}"
+        print(net.explain(target, evidence, do or None, samples=args.samples, seed=args.seed))
+        return 0
     except (ValueError, OSError) as error:
         print(f"bayesq: {error}", file=sys.stderr)
         return 2
-    print(result)
-    return 1 if result else 0
 
 
 if __name__ == "__main__":

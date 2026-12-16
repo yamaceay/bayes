@@ -366,3 +366,31 @@ def test_batch_from_dataframe(water):
     assert water.predict('Rain', df) == [water.predict('Rain', {'GrassWet': 'wet', 'Sprinkler': 'off'}),
                                          water.predict('Rain', {'GrassWet': 'dry'})]
     assert water.predict(['Rain', 'Sprinkler'], df)[1] == water.predict(['Rain', 'Sprinkler'], {'GrassWet': 'dry'})
+
+
+def test_batch_computes_each_distinct_evidence_once(monkeypatch):
+    net = BayesNet({'Rain': {'states': ['no', 'yes'], 'cpt': {'yes': 0.2}},
+                    'Wet': {'states': ['dry', 'wet'], 'parents': 'Rain', 'cpt': {'no': {'wet': 0.1}, 'yes': {'wet': 0.9}}},
+                    'Cloud': {'states': ['no', 'yes'], 'parents': 'Rain', 'cpt': {'no': {'yes': 0.3}, 'yes': {'yes': 0.9}}}})
+    rows = [{'Wet': 'wet', 'Cloud': 'yes'}, {'Cloud': 'yes', 'Wet': 'wet'}, {'Wet': 'dry', 'Rain': 'yes'},
+            {'Wet': 'dry', 'Cloud': None}, {}] * 50
+    calls = []
+    original = BayesNet._infer
+    monkeypatch.setattr(BayesNet, '_infer', lambda self, *a: calls.append(1) or original(self, *a))
+    result = net.predict_proba('Rain', rows)
+    assert len(calls) == 3                                    # {Wet, Cloud} either order, {Wet=dry}, {}
+    monkeypatch.setattr(BayesNet, '_infer', original)
+    for row, d in zip(rows, result):
+        single = net.predict_proba('Rain', {k: v for k, v in row.items() if k != 'Rain' and v is not None})
+        assert d.to_dict() == single.to_dict()
+    assert result[0] is not result[5] and result[0].values is not result[5].values
+    result[0].values[0] = 7
+    assert result[5]['no'] != 7
+    assert net.predict('Rain', rows)[:5] == [net.predict('Rain', r) for r in [rows[0], rows[1], {'Wet': 'dry'}, {'Wet': 'dry'}, {}]]
+
+
+def test_batch_with_impossible_row_raises():
+    from bayesq import ImpossibleEvidence
+    net = BayesNet({'A': {'states': ['x', 'y'], 'cpt': [1.0, 0.0]}, 'B': {'states': [0, 1], 'parents': 'A', 'cpt': {'x': {1: 0.5}, 'y': {1: 0.5}}}})
+    with pytest.raises(ImpossibleEvidence):
+        net.predict_proba('B', [{'A': 'x'}, {'A': 'y'}])

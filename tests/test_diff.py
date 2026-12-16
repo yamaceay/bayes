@@ -212,3 +212,34 @@ probability ( Rain ) { table 0.8, 0.2; }
 ''')
     bn = write_bn(tmp_path / 'tiny.bn', {'Rain': {'states': ['no', 'yes'], 'cpt': {'yes': 0.2}}})
     assert run('diff', str(bif), str(bn), cwd=tmp_path).returncode == 0
+
+
+def test_query_command(tmp_path):
+    path = write_bn(tmp_path / 'water.bn', WATER)
+    net = BayesNet.read_bn(str(path))
+    result = run('query', str(path), 'Rain=yes | GrassWet=wet', cwd=tmp_path)
+    assert result.returncode == 0
+    assert result.stdout.strip() == f"P(Rain=yes | GrassWet=wet) = {net.P('Rain=yes | GrassWet=wet'):.4f}"
+    result = run('query', str(path), 'P(Rain | do(Sprinkler=on))', cwd=tmp_path)
+    assert result.returncode == 0 and result.stdout.strip() == str(net.P('Rain | do(Sprinkler=on)')).strip()
+    result = run('query', str(path), 'Snow=yes', cwd=tmp_path)
+    assert result.returncode == 2 and 'Snow' in result.stderr and result.stdout == ''
+    result = run('query', str(path), 'Rain=yes | Sprinkler=on, GrassWet=dry, Rain=no', cwd=tmp_path)
+    assert result.returncode == 2
+
+
+def test_explain_command(tmp_path):
+    path = write_bn(tmp_path / 'water.bn', WATER)
+    net = BayesNet.read_bn(str(path))
+    result = run('explain', str(path), 'Rain=yes | GrassWet=wet, Sprinkler=off', cwd=tmp_path)
+    assert result.returncode == 0
+    assert result.stdout.strip() == str(net.explain('Rain=yes', {'GrassWet': 'wet', 'Sprinkler': 'off'})).strip()
+    evidence = {'GrassWet': 'wet', 'Sprinkler': 'off'}
+    for seed in [0, 2]:
+        result = run('explain', str(path), 'Rain=yes | GrassWet=wet, Sprinkler=off', '--samples', '3', '--seed',
+                     str(seed), cwd=tmp_path)
+        assert result.stdout.strip() == str(net.explain('Rain=yes', evidence, samples=3, seed=seed)).strip()
+    assert str(net.explain('Rain=yes', evidence, samples=3, seed=0)) != str(net.explain('Rain=yes', evidence, samples=3, seed=2))
+    for bad in ['Rain | GrassWet=wet', 'Rain=yes, Sprinkler=on | GrassWet=wet', 'Rain=maybe']:
+        result = run('explain', str(path), bad, cwd=tmp_path)
+        assert result.returncode == 2 and result.stderr and result.stdout == ''

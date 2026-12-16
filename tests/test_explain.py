@@ -6,18 +6,18 @@ import numpy as np
 import pytest
 from conftest import brute_query, random_query, random_specs
 
-from bayesq import BayesNet
+from bayesq import BayesNet, ImpossibleEvidence
 
 
 def logit2(p):
     return math.log2(p / (1 - p))
 
 
-def shapley_by_permutations(specs, target, state, evidence, do=None):
-    """The definition: each item's marginal contribution to log-odds,
-    averaged over every order of adding the evidence. Brute-force queries."""
+def shapley_by_permutations(specs, target, state, evidence, do=None, scale=logit2):
+    """The definition: each item's marginal contribution to log-odds (or to
+    another scale), averaged over every order of adding the evidence."""
     def v(items):
-        return logit2(brute_query(specs, [target], {k: evidence[k] for k in items}, do)[state])
+        return scale(brute_query(specs, [target], {k: evidence[k] for k in items}, do)[state])
 
     names = list(evidence)
     totals = dict.fromkeys(names, 0.0)
@@ -53,11 +53,22 @@ def test_explain_matches_permutation_definition(seed):
     do = {rest[0]: 0} if rest and rng.random() < 0.3 else None
     target, state = q[0], int(rng.integers(cards[q[0]]))
     posterior = brute_query(specs, [target], ev, do)
-    if posterior is None or not 0 < posterior[state] < 1:
-        with pytest.raises(ValueError):
+    if posterior is None:
+        with pytest.raises(ImpossibleEvidence):
             net.explain(f'{target}={state}', ev, do=do)
         return
     result = net.explain(f'{target}={state}', ev, do=do)
+    assert result.stderr is None
+    if not 0 < posterior[state] < 1:          # a sure belief: the same formula in probability
+        expected = shapley_by_permutations(specs, target, state, ev, do, scale=lambda p: p)
+        assert result.unit == 'probability'
+        assert result.total_bits == (math.inf if posterior[state] == 1 else -math.inf)
+        for k in expected:
+            assert result.contributions[k] == pytest.approx(expected[k], abs=1e-9)
+        assert sum(result.contributions.values()) == pytest.approx(result.total, abs=1e-9)
+        assert result.total == pytest.approx(posterior[state] - brute_query(specs, [target], {}, do)[state])
+        return
+    assert result.unit == 'bits'
     expected = shapley_by_permutations(specs, target, state, ev, do)
     assert set(result.contributions) == set(expected)
     for k in expected:
@@ -68,6 +79,7 @@ def test_explain_matches_permutation_definition(seed):
     assert result.posterior == pytest.approx(posterior[state], abs=1e-12)
     assert result.total_bits == pytest.approx(logit2(posterior[state]) - logit2(prior), abs=1e-9)
     assert sum(result.contributions.values()) == pytest.approx(result.total_bits, abs=1e-9)
+    assert result.total == result.total_bits
 
 
 def test_explain_does_not_depend_on_evidence_order():
@@ -145,17 +157,122 @@ def test_explain_argument_errors(args, match):
         net.explain(*args)
 
 
-def test_explain_certain_belief():
-    net = BayesNet({'T': {'values': [[0.3], [0.7]]}, 'E': {'parents': 'T', 'values': [[1.0, 0.0], [0.0, 1.0]]}})
-    with pytest.raises(ValueError, match='certain'):
-        net.explain('T=1', {'E': 1})
+def test_explain_sure_belief_by_hand():
+    # T: P(1)=0.7; E copies T exactly; F is noise. Seeing E=1 makes T=1 certain.
+    # In probability: v({})=0.7, v({E})=1, v({F})=0.7, v({E,F})=1, so E gets 0.3 and F 0.
+    net = BayesNet({'T': {'values': [[0.3], [0.7]]}, 'E': {'parents': 'T', 'values': [[1.0, 0.0], [0.0, 1.0]]},
+                    'F': {'values': [[0.5], [0.5]]}})
+    result = net.explain('T=1', {'E': 1, 'F': 0})
+    assert result.unit == 'probability' and result.total_bits == math.inf
+    assert result.contributions == pytest.approx({'E': 0.3, 'F': 0.0})
+    assert 'percentage points' in str(result)
+    assert net.explain('T=0', {'E': 1}).total_bits == -math.inf
 
 
-def test_explain_too_much_evidence():
+def sampled_shapley(net, target, evidence, samples, seed, do=None):
+    """An independent sampler following the spec: orders over the items in
+    definition order, one default_rng(seed).permutation(n) per sample."""
+    var, state = target.split('=')
+    state = int(state) if state.isdigit() else state
+    items = [v for v in net.variables if v in evidence]
+    p = lambda S: net.P_given(var, state, {k: evidence[k] for k in S}, do)
+    v = lambda S: logit2(p(S))
+    rng = np.random.default_rng(seed)
+    draws = {k: [] for k in items}
+    for _ in range(samples):
+        order = [items[i] for i in rng.permutation(len(items))]
+        seen = []
+        for k in order:
+            before = v(seen)
+            seen.append(k)
+            draws[k].append(v(seen) - before)
+    mean = {k: float(np.mean(d)) for k, d in draws.items()}
+    stderr = {k: float(np.std(d, ddof=1) / math.sqrt(samples)) if samples > 1 else 0.0 for k, d in draws.items()}
+    return mean, stderr
+
+
+def naive_bayes(n, rng):
     spec = {'T': {'values': [[0.5], [0.5]]}}
-    spec.update({f'E{i}': {'parents': 'T', 'values': [[0.6, 0.4], [0.4, 0.6]]} for i in range(13)})
-    with pytest.raises(ValueError, match='12'):
-        BayesNet(spec).explain('T=1', {f'E{i}': 1 for i in range(13)})
+    for i in range(n):
+        a, b = rng.uniform(0.1, 0.9, size=2)
+        spec[f'E{i}'] = {'parents': 'T', 'values': [[a, b], [1 - a, 1 - b]]}
+    return spec
+
+
+def chain_with_side_effects(n, rng):
+    """T -> H -> each E_i, so contributions interact (not additive)."""
+    spec = {'T': {'values': [[0.4], [0.6]]}, 'H': {'parents': 'T', 'values': [[0.8, 0.3], [0.2, 0.7]]}}
+    for i in range(n):
+        a, b = rng.uniform(0.1, 0.9, size=2)
+        spec[f'E{i}'] = {'parents': 'H', 'values': [[a, b], [1 - a, 1 - b]]}
+    return spec
+
+
+@pytest.fixture(autouse=True)
+def _p_given(monkeypatch):
+    def P_given(self, var, state, evidence, do=None):
+        return self.predict_proba(var, evidence, do=do)[state]
+    monkeypatch.setattr(BayesNet, 'P_given', P_given, raising=False)
+
+
+@pytest.mark.parametrize('seed', range(6))
+def test_sampling_matches_an_independent_sampler(seed):
+    rng = np.random.default_rng(seed)
+    net = BayesNet(chain_with_side_effects(5, rng))
+    evidence = {f'E{i}': int(rng.integers(2)) for i in reversed(range(5))}   # given out of order
+    result = net.explain('T=1', evidence, samples=7, seed=seed)
+    mean, stderr = sampled_shapley(net, 'T=1', evidence, 7, seed)
+    assert result.contributions == pytest.approx(mean, abs=1e-12)
+    assert result.stderr == pytest.approx(stderr, abs=1e-12)
+    assert sum(result.contributions.values()) == pytest.approx(result.total_bits, abs=1e-9)   # exact efficiency
+    again = net.explain('T=1', dict(reversed(list(evidence.items()))), samples=7, seed=seed)
+    assert again.contributions == result.contributions                        # order-free
+
+
+def test_one_sample_has_zero_stderr():
+    net = BayesNet(chain_with_side_effects(3, np.random.default_rng(0)))
+    result = net.explain('T=1', {'E0': 1, 'E1': 0, 'E2': 1}, samples=1)
+    assert set(result.stderr.values()) == {0.0}
+
+
+def test_sampling_converges_to_exact():
+    rng = np.random.default_rng(3)
+    net = BayesNet(chain_with_side_effects(6, rng))
+    evidence = {f'E{i}': int(rng.integers(2)) for i in range(6)}
+    exact = net.explain('T=1', evidence).contributions
+    sampled = net.explain('T=1', evidence, samples=2000, seed=1)
+    for k in exact:
+        assert abs(sampled.contributions[k] - exact[k]) < 5 * sampled.stderr[k] + 1e-12
+
+
+def test_more_than_12_items_is_sampled():
+    rng = np.random.default_rng(4)
+    net = BayesNet(naive_bayes(16, rng))
+    evidence = {f'E{i}': int(rng.integers(2)) for i in range(16)}
+    result = net.explain('T=1', evidence, samples=20)
+    # Naive Bayes: every order gives each item its log-likelihood ratio, so sampling is exact here.
+    for i in range(16):
+        cpt = net.values(f'E{i}')
+        llr = math.log2(cpt[evidence[f'E{i}'], 1] / cpt[evidence[f'E{i}'], 0])
+        assert result.contributions[f'E{i}'] == pytest.approx(llr, abs=1e-9)
+        assert result.stderr[f'E{i}'] == pytest.approx(0, abs=1e-9)
+    interacting = BayesNet(chain_with_side_effects(13, rng))
+    evidence = {f'E{i}': int(rng.integers(2)) for i in range(13)}
+    default = interacting.explain('T=1', evidence)                           # 13 items: sampled, 200 orders
+    assert default.contributions == interacting.explain('T=1', evidence, samples=200, seed=0).contributions
+    assert default.contributions != interacting.explain('T=1', evidence, samples=199, seed=0).contributions
+
+
+def test_12_items_are_exact():
+    net = BayesNet(chain_with_side_effects(12, np.random.default_rng(5)))
+    assert net.explain('T=1', {f'E{i}': i % 2 for i in range(12)}).stderr is None
+
+
+@pytest.mark.parametrize('samples', [0, -1, 1.5, True])
+def test_bad_samples(samples):
+    net = BayesNet(naive_bayes(2, np.random.default_rng(0)))
+    with pytest.raises(ValueError, match='samples'):
+        net.explain('T=1', {'E0': 1}, samples=samples)
 
 
 # §10 rank_observations

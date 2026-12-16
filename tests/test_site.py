@@ -125,7 +125,7 @@ def test_explain_rank_sensitivity_path_ask(sprinkler):
     net = model('sprinkler')
     ex = call(playground.explain, 'Rain', 1, {'GrassWet': 1, 'Sprinkler': 1}, {})['ok']
     ref = net.explain('Rain=yes', {'GrassWet': 'wet', 'Sprinkler': 'on'})
-    assert ex['posterior'] == pytest.approx(ref.posterior) and ex['total_bits'] == pytest.approx(ref.total_bits)
+    assert ex['posterior'] == pytest.approx(ref.posterior) and ex['total'] == pytest.approx(ref.total_bits) and ex['unit'] == 'bits'
     assert dict(ex['contributions']) == pytest.approx({f'{k}={v}': b for k, b, v in
                                                        [(k, b, {'GrassWet': 'wet', 'Sprinkler': 'on'}[k])
                                                         for k, b in ref.contributions.items()]})
@@ -138,8 +138,9 @@ def test_explain_rank_sensitivity_path_ask(sprinkler):
     assert call(playground.active_path, 'Rain', 'Sprinkler', ['GrassWet'])['ok'] == ['Rain', 'Sprinkler']
     assert call(playground.ask, 'Rain=yes | GrassWet=wet')['ok'] == pytest.approx(net.P('Rain=yes | GrassWet=wet'))
     assert call(playground.ask, 'Rain, Sprinkler')['ok'][0][0] == 'no, off'
-    # Wet grass with the sprinkler off: rain is certain, so there are no finite log-odds.
-    assert 'certain' in call(playground.explain, 'Rain', 1, {'GrassWet': 1, 'Sprinkler': 0}, {})['error']
+    # Wet grass with the sprinkler off: rain is certain, so the shares are in probability.
+    sure = call(playground.explain, 'Rain', 1, {'GrassWet': 1, 'Sprinkler': 0}, {})['ok']   # P = 1: in probability
+    assert sure['unit'] == 'probability' and sum(v for _, v in sure['contributions']) == pytest.approx(sure['total'])
 
 
 def test_bif_to_bn():

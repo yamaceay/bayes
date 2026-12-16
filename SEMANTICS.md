@@ -84,8 +84,10 @@ terms of this product or the truncated product of §3.
 P(Q=q | E=e) = Σ_{h} P(q, e, h) / P(e), summing over all states h of the
 variables not in Q or E.
 
-- **P(e) = 0** raises `ValueError` (the conditional is undefined). pgmpy 0.x
-  returned NaN and pgmpy 1.x returns an unnormalised wrong answer.
+- **P(e) = 0** raises `bayesq.ImpossibleEvidence`, a subclass of
+  `ValueError`, so either can be caught (the conditional is undefined). Every
+  impossible-evidence error in this spec is this class. pgmpy 0.x returned
+  NaN and pgmpy 1.x returns an unnormalised wrong answer.
 - **No evidence** gives the marginal (or joint marginal) of Q.
 - **Unobserved entries.** An evidence value of `None` or NaN means "not
   observed" and is dropped. With batches (§3b), so is the target's own column.
@@ -166,6 +168,11 @@ pandas DataFrame (anything with `to_dict('records')`), and return a list with
 one answer per row, each computed as for a single dict. In each row the
 target variables' own entries and `None`/NaN entries are dropped, so a test
 set with the target column filled in can be passed as it is.
+
+Rows with the same evidence after that cleaning (the same set of
+variable=state pairs, in any order) are computed once; each row still gets
+its own `Distribution` object. A row with impossible evidence raises, as a
+single call would.
 
 Tests for §3a-3b: `test_named.py` (brute force, pgmpy, a hand-made case where
 the joint and per-variable answers differ, batches against single calls).
@@ -262,7 +269,11 @@ returns `net`. With complete data it counts: `rows` is a list of dicts or a Data
 N counts rows, k is X's number of states and α = `pseudo_count` ≥ 0. α = 0 is
 maximum likelihood; α = 1 is the K2 prior; any α is a symmetric Dirichlet
 prior. A parent combination with N(u) + k·α = 0 (never seen, α = 0) gets the
-uniform distribution 1/k, as in pgmpy.
+uniform distribution 1/k, as in pgmpy, with a `UserWarning` naming each
+such variable and how many of its parent combinations were never seen (its
+first such combination as an example). With α > 0 the prior decides those
+columns, so there is no warning. Under EM (below) the check is on the final
+expected counts.
 
 - **States.** Declared `states` are used as given; a value outside them is a
   `ValueError`. Otherwise the states are the distinct values in the data,
@@ -310,7 +321,7 @@ hidden variable up to relabelling, the start, stopping and errors).
 
 ## 9. Explanations: Shapley values in bits
 
-`net.explain("T=t", evidence, do=...)` splits the change in belief in T=t,
+`net.explain("T=t", evidence, do=..., samples=None, seed=0)` splits the change in belief in T=t,
 from before the evidence to after it, among the evidence items.
 
 The belief is measured as log-odds in bits (I. J. Good's *weight of
@@ -334,18 +345,38 @@ the evidence. Properties, each tested:
 - **Null item**: evidence on a variable d-separated from T given the other
   evidence, in every subset, gets 0.
 
-**Defined when** 0 < P(T=t | evidence, do) < 1; then every subset's
-probability is strictly between 0 and 1 too. Otherwise `ValueError` (a
-certain belief has infinite log-odds). T must not be in the evidence or `do`.
-Exact computation needs 2^n queries, so n ≤ 12 evidence items.
+**Sure beliefs.** When 0 < P(T=t | evidence, do) < 1, every subset's
+probability is strictly between 0 and 1 too and the unit is bits. When it
+is exactly 0 or 1, log-odds are infinite, so the same Shapley formula is
+applied to plain probability instead, v(S) = P(T=t | e_S, do), and the unit
+is `"probability"` (every subset's evidence is possible, so v is defined).
+Efficiency then reads Σ_i φ_i = posterior - prior. T must not be in the
+evidence or `do`.
+
+**Exact or sampled.** `explain(target, evidence, do=None, samples=None,
+seed=0)`. With n ≤ 12 items and `samples=None` the formula is computed
+exactly (2^n queries). Otherwise it is estimated by sampling `samples`
+orders (default 200; an int ≥ 1): each order is a uniformly random
+permutation of the items taken in network definition order, drawn with
+`numpy.random.default_rng(seed).permutation(n)`, one per sample, and φ_i is
+the mean over the orders of v(items before i, plus i) - v(items before i)
+(Castro, Gómez & Tejada 2009). Each order's contributions sum to v(N) -
+v(∅), so efficiency stays exact, and the estimate is order-free and fixed
+by `seed`. Each subset's v is computed once.
 
 **Result.** An `Explanation` with `prior` P(T=t | do), `posterior`
-P(T=t | evidence, do), `total_bits` v(N) - v(∅), and `contributions`, a dict
-from each evidence variable to its bits, largest absolute value first. It
-prints as one sentence per line.
+P(T=t | evidence, do), `unit` (`"bits"` or `"probability"`), `total` v(N) -
+v(∅) in that unit, `total_bits` (the change in log-odds: equal to `total`
+in bits, ±inf for a sure belief), `contributions`, a dict from each evidence
+variable to its value, largest absolute value first, and `stderr`: `None`
+when exact, otherwise a dict of each item's standard error (sample standard
+deviation / √samples; 0 with one sample). It prints as one sentence per
+line.
 
 Tests: `test_explain.py` (the permutation formula computed with brute-force
-queries, and the four properties).
+queries, and the four properties; sure beliefs against the formula in
+probability; sampling against an independent sampler with the same seed,
+convergence to the exact values, exact efficiency, more than 12 items).
 
 ## 10. What to observe next
 
@@ -491,9 +522,19 @@ is a readable report. The command prints it and exits with 0 when the
 networks have no differences, 1 when they do and 2 on an error (bad file,
 bad query), with the message on stderr.
 
+**Other commands**, each reading the file as above, printing the result and
+exiting 0, or 2 with the message on stderr on an error:
+
+- `bayesq query FILE QUERY` prints `net.P(QUERY)`: a point query as
+  `P(...) = ` and the number rounded to 4 decimals, a distribution as its
+  table (§2).
+- `bayesq explain FILE QUERY [--samples N] [--seed S]`, where QUERY is
+  `T=t | evidence` (do(...) allowed), prints `net.explain(...)` (§9).
+
 Tests: `test_diff.py` (conclusions against brute force in both networks,
 each structure rule on hand-made pairs, threshold and sorting, the command's
-output and exit codes).
+output and exit codes; `query` and `explain` output against the Python
+API).
 
 ## 14. Decisions
 

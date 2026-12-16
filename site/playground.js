@@ -435,9 +435,13 @@ function renderPanel() {
         if (ex.error) panel.append(h("p", { class: "hint" }, ex.error));
         else {
           const e = ex.ok;
-          panel.append(h("p", {}, `${v}=${state} went from ${formatPct(e.prior)} to ${formatPct(e.posterior)}: ${e.total_bits >= 0 ? "+" : ""}${e.total_bits.toFixed(2)} bits of evidence, shared out as:`));
-          panel.append(barRows(e.contributions, { diverging: true, format: (x) => (x >= 0 ? "+" : "") + x.toFixed(2) }));
-          panel.append(h("p", { class: "hint" }, "Shapley values in bits of log-odds; they add up to the total."));
+          const bits = e.unit === "bits";
+          const amount = (x) => (x >= 0 ? "+" : "") + (bits ? x.toFixed(2) : (100 * x).toFixed(1));
+          const unit = bits ? "bits of evidence" : "percentage points";
+          panel.append(h("p", {}, `${v}=${state} went from ${formatPct(e.prior)} to ${formatPct(e.posterior)}: ${amount(e.total)} ${unit}, shared out as:`));
+          panel.append(barRows(e.contributions, { diverging: true, format: amount }));
+          panel.append(h("p", { class: "hint" }, (bits ? "In bits: each bit doubles the odds. " : "Now certain, so in plain percentage points. ")
+            + "The shares add up to the total" + (e.sampled ? ", estimated from sampled orders." : ".")));
         }
       }
 

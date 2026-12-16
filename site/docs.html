@@ -42,6 +42,7 @@
   <a href="#time">Time series</a>
   <a class="sub" href="#hmm">Hidden Markov models</a>
   <a href="#graph">Graph questions</a>
+  <a href="#cli">Command line</a>
   <a href="#diff">Comparing versions</a>
   <a href="#belief-tests">Belief tests</a>
   <a href="#errors">Errors</a>
@@ -150,7 +151,7 @@ net = BayesNet({<span class="s">'Rain'</span>: [], <span class="s">'GrassWet'</s
 <ul>
   <li>Each probability is a count: the share of rows with that state among rows with those parent states.</li>
   <li><code>pseudo_count</code> adds the same number to every count (Dirichlet smoothing). It avoids hard zeros from small data.</li>
-  <li>A parent combination that never occurs gets a uniform distribution.</li>
+  <li>A parent combination that never occurs gets a uniform distribution, with a warning naming it. Pass <code>pseudo_count=1</code> to let a prior fill it in quietly.</li>
   <li>Declared <code>states</code> are kept; otherwise they are the values found in the data, sorted.</li>
 </ul>
 <p><b>Gaps and hidden causes.</b> Real data has holes. A value that is <code>None</code>, NaN or left out of a row is missing, and <code>fit</code> fills it in with <b>EM</b> (expectation-maximisation): it guesses the missing values from the current numbers, re-counts, and repeats until the numbers stop changing. A variable that appears in no row at all is a <b>hidden</b> cause, learned only from its effects. Give it <code>states</code>:</p>
@@ -205,8 +206,12 @@ net.predict_proba(<span class="s">'GrassWet'</span>, do={<span class="s">'Sprink
 <h2 id="explain">Why did the belief change?</h2>
 <pre><span class="k">print</span>(net.explain(<span class="s">'Rain=yes'</span>, {<span class="s">'GrassWet'</span>: <span class="s">'wet'</span>, <span class="s">'Sprinkler'</span>: <span class="s">'off'</span>}))</pre>
 <p><code>explain</code> splits the change from the prior to the posterior among the pieces of evidence. The change is measured in <b>bits of log-odds</b>: +1 bit doubles the odds, −1 bit halves them. Each item's share is its <b>Shapley value</b>, its average effect over every order in which the evidence could arrive. The shares add up exactly to the total, and the order you list the evidence in doesn't matter.</p>
-<p>The result is an <code>Explanation</code> with <code>prior</code>, <code>posterior</code>, <code>total_bits</code> and <code>contributions</code>, a dict from each evidence variable to its bits, largest first. Printing it gives a short report.</p>
-<p>When the pieces of evidence are independent given the target (naive Bayes), each share is that item's log-likelihood ratio. When they interact, as when they explain each other away, the Shapley value shares the interaction fairly. A belief that is certain (0 or 1) has no finite log-odds and can't be explained. Exact Shapley values take 2<sup>n</sup> queries, so at most 12 evidence items are allowed.</p>
+<p>The result is an <code>Explanation</code> with <code>prior</code>, <code>posterior</code>, <code>total</code> (in its <code>unit</code>), <code>total_bits</code> and <code>contributions</code>, a dict from each evidence variable to its share, largest first. Printing it gives a short report.</p>
+<p>When the pieces of evidence are independent given the target (naive Bayes), each share is that item's log-likelihood ratio. When they interact, as when they explain each other away, the Shapley value shares the interaction fairly. </p>
+<ul>
+  <li><b>Certain beliefs.</b> When the evidence makes the belief 0 or 1, log-odds are infinite, so the shares are given in plain probability instead (<code>unit == "probability"</code>); they add up to posterior minus prior.</li>
+  <li><b>Lots of evidence.</b> Exact Shapley values take 2<sup>n</sup> queries, so beyond 12 items they are estimated by averaging over sampled orders: <code>explain(..., samples=200, seed=0)</code>. The shares still add up exactly, the same seed gives the same answer, and <code>stderr</code> gives each share's standard error. Pass <code>samples</code> to sample with fewer items too.</li>
+</ul>
 
 <h2 id="rank">What should I check next?</h2>
 <pre>net.rank_observations(<span class="s">'Rain'</span>, {<span class="s">'GrassWet'</span>: <span class="s">'wet'</span>})
@@ -293,6 +298,12 @@ graph.active_path(<span class="s">'Rain'</span>, <span class="s">'Sprinkler'</sp
 <p><b><code>d_separated(x, y, given)</code></b> is True when the graph alone guarantees that x and y are independent once <code>given</code> is known, whatever the numbers. Each argument is a name or a list of names.</p>
 <p><b><code>active_path(x, y, given)</code></b> shows why they are <i>not</i> independent. It returns a shortest route along which information flows, or <code>None</code>. Information passes through a chain or a common cause unless it is observed. It passes through a common effect (a <i>collider</i>, like GrassWet) only when that effect or something below it is observed. That is why wet grass connects rain and the sprinkler.</p>
 
+<h2 id="cli">The command line</h2>
+<pre>$ bayesq query model.bn <span class="s">"Rain=yes | GrassWet=wet"</span>
+$ bayesq query model.bn <span class="s">"Rain | do(Sprinkler=on)"</span>
+$ bayesq explain model.bn <span class="s">"Rain=yes | GrassWet=wet, Sprinkler=on"</span> [--samples N] [--seed S]</pre>
+<p><code>query</code> prints one probability, or a table for a whole distribution. <code>explain</code> prints the report from <a href="#explain"><code>explain</code></a>. Both use the same notation as <code>P()</code>, read <code>.bn</code> or <code>.bif</code> files, and exit with 2 and a message on an error.</p>
+
 <h2 id="diff">Comparing versions</h2>
 <pre>$ bayesq diff old.bn new.bn
 $ bayesq diff old.bn new.bn -q <span class="s">"Rain=yes | GrassWet=wet"</span> -q <span class="s">"Sprinkler"</span> --threshold 0.005</pre>
@@ -320,7 +331,7 @@ d.conclusions    <span class="c"># [(text, old, new), ...]</span>
   <li>an unknown variable or state, with the valid ones listed;</li>
   <li>a CPT column that doesn't sum to 1, naming the column;</li>
   <li>a cycle, naming the variables on it;</li>
-  <li>evidence that is impossible in the network (probability 0);</li>
+  <li>evidence that is impossible in the network (probability 0). This one is <code>bayesq.ImpossibleEvidence</code>, a <code>ValueError</code> you can catch by name;</li>
   <li>a variable both observed and intervened on, or both a target and evidence.</li>
 </ul>
 
@@ -336,7 +347,7 @@ d.conclusions    <span class="c"># [(text, old, new), ...]</span>
   <tr><td><code>P(text)</code></td><td>a float or a <code>Distribution</code></td></tr>
   <tr><td><code>predict(target, evidence=None, do=None)</code></td><td>the most likely state; a dict for several targets; a list for a batch</td></tr>
   <tr><td><code>predict_proba(target, evidence=None, do=None)</code></td><td>a <code>Distribution</code>; a list for a batch</td></tr>
-  <tr><td><code>explain(target, evidence, do=None)</code></td><td>an <code>Explanation</code></td></tr>
+  <tr><td><code>explain(target, evidence, do=None, samples=None, seed=0)</code></td><td>an <code>Explanation</code></td></tr>
   <tr><td><code>rank_observations(target, evidence=None, do=None, candidates=None)</code></td><td><code>[(variable, bits), …]</code></td></tr>
   <tr><td><code>sensitivity(text)</code></td><td><code>[(CPT entry, value), …]</code></td></tr>
   <tr><td><code>decide(decision, utility, evidence=None)</code></td><td>a <code>Decision</code>: <code>best</code>, <code>expected</code></td></tr>

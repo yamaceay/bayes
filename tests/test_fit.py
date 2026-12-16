@@ -30,6 +30,7 @@ def test_pseudo_count_by_hand():
     assert net.P('B=hi | A=y') == pytest.approx((2 + 1) / (3 + 2))
 
 
+@pytest.mark.filterwarnings('ignore:.*never appear in the data')
 def test_unseen_parent_combination_is_uniform():
     net = BayesNet({'A': {'states': ['x', 'y', 'z']}, 'B': {'parents': 'A', 'states': ['hi', 'lo', 'mid']}})
     net.fit(ROWS)
@@ -99,6 +100,7 @@ def sample(rng, specs, names, n):
     return rows
 
 
+@pytest.mark.filterwarnings('ignore:.*never appear in the data')
 @pytest.mark.parametrize('seed', range(40))
 @pytest.mark.parametrize('alpha', [0, 1, 0.5])
 def test_matches_pgmpy(seed, alpha):
@@ -127,6 +129,7 @@ def test_matches_pgmpy(seed, alpha):
             np.testing.assert_allclose(ours.values(v), cpd.get_values(), atol=1e-12)
 
 
+@pytest.mark.filterwarnings('ignore:.*never appear in the data')
 @pytest.mark.parametrize('seed', range(20))
 def test_inferred_states_match_pgmpy(seed):
     o = oracle()
@@ -144,3 +147,19 @@ def test_inferred_states_match_pgmpy(seed):
             cpd = MaximumLikelihoodEstimator(model, pd.DataFrame(rows)).estimate_cpd(v)
             assert ours.states[v] == list(cpd.state_names[v])
             np.testing.assert_allclose(ours.values(v), cpd.get_values(), atol=1e-12)
+
+
+def test_warns_about_parent_combinations_never_seen():
+    import warnings
+    rows = [{'A': 'x', 'B': 'u', 'C': 0}, {'A': 'x', 'B': 'v', 'C': 1}, {'A': 'y', 'B': 'u', 'C': 0}]
+    structure = {'A': {'states': ['x', 'y', 'z']}, 'B': 'A', 'C': ['A', 'B']}
+    with pytest.warns(UserWarning) as caught:
+        BayesNet(structure).fit(rows)
+    messages = [str(w.message) for w in caught]
+    assert len(messages) == 2
+    assert "'B'" in messages[0] and '1 of 3' in messages[0] and 'A=z' in messages[0]
+    assert "'C'" in messages[1] and '3 of 6' in messages[1] and 'A=x, B=u' not in messages[1]
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        BayesNet(structure).fit(rows, pseudo_count=1)                        # the prior decides: no warning
+        BayesNet({'A': [], 'B': 'A'}).fit([{'A': 'x', 'B': 'u'}, {'A': 'y', 'B': 'v'}])   # everything seen

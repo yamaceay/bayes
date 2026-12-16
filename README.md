@@ -127,6 +127,8 @@ print(net.explain('Rain=yes', {'GrassWet': 'wet', 'Sprinkler': 'on'}))
 
 This prints the belief before and after the evidence, then each item's share. Here wet grass pushes rain up, and the sprinkler being on pulls it down: the sprinkler explains the wet grass away.
 
+Up to 12 pieces of evidence the shares are exact. Beyond that they are estimated from sampled orders (`samples=200`, `seed=0`), with a standard error for each. When the belief ends up certain (0 or 1), the shares are given in plain probability instead of bits.
+
 ## What should I check next?
 
 `rank_observations` ranks the unobserved variables by how much observing each would tell you about a target (expected information gain, in bits):
@@ -194,6 +196,14 @@ def test_beliefs():
     assert net.P("GrassWet=wet | do(Sprinkler=on)") > net.P("GrassWet=wet")
 ```
 
+## From the command line
+
+```sh
+bayesq query model.bn "Rain=yes | GrassWet=wet"           # P(Rain=yes | GrassWet=wet) = ...
+bayesq query model.bn "Rain | do(Sprinkler=on)"           # the whole distribution
+bayesq explain model.bn "Rain=yes | GrassWet=wet, Sprinkler=on"
+```
+
 ## What changed between two versions?
 
 After editing a model, `bayesq diff` lists the CPT entries that changed and the conclusions that moved:
@@ -230,7 +240,7 @@ Seeing the effect connects its causes: if the grass is wet and it didn't rain, t
 | `P(text)` | evaluate a probability string |
 | `predict(target, evidence=None, do=None)` | most likely state(s) |
 | `predict_proba(target, evidence=None, do=None)` | a `Distribution` |
-| `explain(target, evidence, do=None)` | an `Explanation`: `prior`, `posterior`, `total_bits`, `contributions` |
+| `explain(target, evidence, do=None, samples=None, seed=0)` | an `Explanation`: `prior`, `posterior`, `unit`, `total`, `total_bits`, `contributions`, `stderr` |
 | `rank_observations(target, evidence=None, do=None, candidates=None)` | `[(variable, bits), ...]` |
 | `sensitivity(text)` | `[(CPT entry, change in the answer per unit change), ...]` |
 | `decide(decision, utility, evidence=None)` | a `Decision`: `best`, `expected` |

@@ -93,7 +93,9 @@ def explain(target, state, evidence, do):
     return {
         "prior": result.prior,
         "posterior": result.posterior,
-        "total_bits": result.total_bits,
+        "unit": result.unit,
+        "total": result.total,
+        "sampled": result.stderr is not None,
         "contributions": [[f"{k}={ev[k]}", v] for k, v in result.contributions.items()],
     }
 
