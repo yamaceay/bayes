@@ -5,6 +5,10 @@ what changed between releases.
 
 ## Unreleased
 
+- `bayesq mcp [PATH ...]`: an MCP server that lets AI agents list, describe,
+  define and query networks: probabilities, explanations, what to check next,
+  sensitivity, d-separation, identifiability and decisions (§18). It needs
+  nothing beyond the standard library and numpy.
 - `bayesq.__version__`.
 
 ## 0.2.0 (2026-12-16)

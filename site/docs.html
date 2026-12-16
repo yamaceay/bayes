@@ -44,6 +44,7 @@
   <a class="sub" href="#hmm">Hidden Markov models</a>
   <a href="#graph">Graph questions</a>
   <a href="#cli">Command line</a>
+  <a href="#mcp">For AI agents (MCP)</a>
   <a href="#diff">Comparing versions</a>
   <a href="#belief-tests">Belief tests</a>
   <a href="#errors">Errors</a>
@@ -327,6 +328,22 @@ graph.active_path(<span class="s">'Rain'</span>, <span class="s">'Sprinkler'</sp
 $ bayesq query model.bn <span class="s">"Rain | do(Sprinkler=on)"</span>
 $ bayesq explain model.bn <span class="s">"Rain=yes | GrassWet=wet, Sprinkler=on"</span> [--samples N] [--seed S]</pre>
 <p><code>query</code> prints one probability, or a table for a whole distribution. <code>explain</code> prints the report from <a href="#explain"><code>explain</code></a>. Both use the same notation as <code>P()</code>, read <code>.bn</code> or <code>.bif</code> files, and exit with 2 and a message on an error.</p>
+
+<h2 id="mcp">For AI agents (MCP)</h2>
+<p>Language models are poor at probability. <code>bayesq mcp</code> lets them hand the arithmetic to an exact engine. It serves networks over the <a href="https://modelcontextprotocol.io">Model Context Protocol</a>:</p>
+<pre>$ bayesq mcp models/                     <span class="c"># every .bn and .bif file in the folder</span>
+$ claude mcp add bayesq -- bayesq mcp /path/to/models     <span class="c"># add it to Claude Code</span></pre>
+<p>For other clients, configure a stdio server whose command is <code>bayesq</code> with the arguments <code>mcp /path/to/models</code>. Each model is named after its file. The tools use the same notation as <code>P()</code>:</p>
+<table>
+  <tr><th>Tool</th><th>What it does</th></tr>
+  <tr><td><code>list_models</code>, <code>describe_model</code></td><td>what networks there are, their variables and their <code>.bn</code> text</td></tr>
+  <tr><td><code>define_model</code></td><td>add a network from <code>.bn</code> text, for the rest of the session</td></tr>
+  <tr><td><code>query</code></td><td>a probability or distribution, with a credible interval when the model has case counts</td></tr>
+  <tr><td><code>explain</code>, <code>what_to_check</code>, <code>sensitivity</code></td><td>why a belief moved, what to observe next, which numbers matter</td></tr>
+  <tr><td><code>connected</code>, <code>identifiable</code></td><td>d-separation with its path; whether data can answer a do() question</td></tr>
+  <tr><td><code>decide</code></td><td>the best action and which observations are worth making first</td></tr>
+</table>
+<p>Results are JSON. A mistake in a request comes back as a readable error the agent can fix and retry. The server uses only the standard library and numpy.</p>
 
 <h2 id="diff">Comparing versions</h2>
 <pre>$ bayesq diff old.bn new.bn

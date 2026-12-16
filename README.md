@@ -212,6 +212,14 @@ bayesq query model.bn "Rain | do(Sprinkler=on)"           # the whole distributi
 bayesq explain model.bn "Rain=yes | GrassWet=wet, Sprinkler=on"
 ```
 
+## For AI agents: the MCP server
+
+`bayesq mcp models/` serves every `.bn` and `.bif` file in a folder over the Model Context Protocol, so an assistant such as Claude can query your networks instead of guessing at probabilities. It can list and describe models, define new ones from `.bn` text, and ask questions, explanations, what to check next, sensitivity, d-separation, identifiability and decisions. To add it to Claude Code:
+
+```sh
+claude mcp add bayesq -- bayesq mcp /path/to/models
+```
+
 ## What changed between two versions?
 
 After editing a model, `bayesq diff` lists the CPT entries that changed and the conclusions that moved:
@@ -250,6 +258,7 @@ Seeing the effect connects its causes: if the grass is wet and it didn't rain, t
 | `P(text)` | evaluate a probability string |
 | `predict(target, evidence=None, do=None)` | most likely state(s) |
 | `predict_proba(target, evidence=None, do=None)` | a `Distribution` |
+| `bayesq mcp [PATH ...]` | serve networks to AI agents over MCP (stdio) |
 | `explain(target, evidence, do=None, samples=None, seed=0)` | an `Explanation`: `prior`, `posterior`, `unit`, `total`, `total_bits`, `contributions`, `stderr` |
 | `rank_observations(target, evidence=None, do=None, candidates=None)` | `[(variable, bits), ...]` |
 | `sensitivity(text)` | `[(CPT entry, change in the answer per unit change), ...]` |

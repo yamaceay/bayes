@@ -787,3 +787,64 @@ Tests: `test_uncertain.py` (an independent sampler following the spec with
 the same seed, Beta quantiles from scipy for single columns given by hand
 and learned by `fit`, certain networks, `.bn` round trips with `from`, the
 command, errors).
+
+## 18. The MCP server
+
+`bayesq mcp [PATH ...]` serves networks to AI agents over the Model Context
+Protocol: JSON-RPC 2.0 on stdin/stdout, one message per line (MCP's stdio
+transport). Each PATH is a `.bn` or `.bif` file, or a directory whose `.bn`
+and `.bif` files (not recursive) are all loaded. A model is named by its file
+name without the extension; two models with the same name, or a file that
+does not load, stop the command before it serves (exit 2, message on
+stderr). Nothing but protocol messages is written to stdout.
+
+**Protocol.** `initialize` answers with the client's `protocolVersion` if it
+is one of 2024-11-05, 2025-03-26, 2025-06-18 or 2025-11-25, else the newest
+of those; `capabilities` `{"tools": {}}`; and `serverInfo` `{"name":
+"bayesq", "version": bayesq.__version__}`. `ping` answers `{}`. `tools/list`
+lists the tools below with JSON Schema inputs. `tools/call` runs one. A
+notification (a message without `id`) gets no answer. Errors: unparseable
+JSON -32700, a message that is not a request -32600, an unknown method
+-32601, an unknown tool or arguments that don't fit its schema -32602.
+
+**Tool results.** A tool's result is one `text` content item holding JSON
+(indented), plus the same value as `structuredContent`. A mistake in what
+the tool was asked (an unknown model, a bad query, impossible evidence) is a
+result with `isError: true` and the error message as its text, so the agent
+can read it and retry.
+
+**Tools.** Queries are strings in the notation of §6; `given` is a list of
+conditions in the same notation, `"A=x, do(B=y)"`. States in results are
+written as in the network.
+
+- `list_models()` → `[{name, variables, source}]`, `source` being the file
+  or `"defined"`.
+- `describe_model(model)` → `{name, variables: [{name, states, parents}],
+  bn}`, with `bn` the network as `.bn` text (§12), and `hidden`,
+  `experiments` and `cases` when not empty.
+- `define_model(name, bn, replace=false)` → as `describe_model`, after
+  parsing `bn` as `.bn` text; the model lasts as long as the server. An
+  existing name is an error unless `replace`.
+- `query(model, query)` → `{query, answer}`: a number for a point query,
+  else `{state: probability}` (states joined by ", " for several targets).
+  A point query on a network with case counts adds `interval` (§17, level
+  0.9).
+- `explain(model, query)`, query `T=t | ...` → `{prior, posterior, unit,
+  total, contributions: {variable: value}, text}`, `text` being the printed
+  explanation (§9); `stderr` when sampled.
+- `what_to_check(model, query, candidates=null)`, query `T | ...` →
+  `[{variable, bits}]`, most informative first (§10).
+- `sensitivity(model, query, top=10)` → `[{parameter, sensitivity}]`, the
+  `top` largest (§11).
+- `connected(model, x, y, given=[])` → `{d_separated, path}`, `path` the
+  active trail or null (§5).
+- `identifiable(model, query, hidden=[])` → `{identifiable, hidden}` (§16),
+  with `hidden` the variables to treat as never observed.
+- `decide(model, decision, utility, given="")`, `utility` `{variable:
+  {state: number}}` → `{best, expected: {action: utility}, worth_observing:
+  [{variable, value}]}` (§14).
+
+Tests: `test_mcp.py` (a raw JSON-RPC client over a subprocess: the
+handshake, every tool's result against the Python API, errors and
+notifications; and the official `mcp` Python SDK as an independent client
+when it is installed).

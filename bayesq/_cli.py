@@ -1,4 +1,4 @@
-"""The bayesq command: diff, query and explain (SEMANTICS.md §13)."""
+"""The bayesq command: diff, query, explain (SEMANTICS.md §13) and mcp (§18)."""
 from __future__ import annotations
 
 import argparse
@@ -14,7 +14,7 @@ def _read_network(path: str) -> BayesNet:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """The `bayesq` command: diff, query and explain (SEMANTICS.md §13)."""
+    """The `bayesq` command: diff, query, explain (SEMANTICS.md §13) and mcp (§18)."""
     parser = argparse.ArgumentParser(prog="bayesq", description="Tools for Bayesian networks.")
     commands = parser.add_subparsers(dest="command", required=True)
     diff = commands.add_parser("diff", help="show what changed between two versions of a network")
@@ -34,7 +34,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     explain.add_argument("--samples", type=int, default=None,
                          help="estimate from this many sampled orders (default: exact up to 12 items)")
     explain.add_argument("--seed", type=int, default=0, help="seed for sampling (default 0)")
+    mcp = commands.add_parser("mcp", help="serve networks to AI agents over the Model Context Protocol (stdio)")
+    mcp.add_argument("paths", nargs="*", help=".bn or .bif files, or directories of them")
     args = parser.parse_args(argv)
+    if args.command == "mcp":
+        from ._mcp import Server, load_models
+        try:
+            models = load_models(args.paths)
+        except ValueError as error:
+            print(f"bayesq: {error}", file=sys.stderr)
+            return 2
+        Server(models).serve()
+        return 0
     try:
         if args.command == "diff":
             result = _read_network(args.old).diff(_read_network(args.new), args.queries, args.threshold)
