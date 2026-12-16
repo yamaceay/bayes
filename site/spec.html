@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spec · bayesq</title>
+<meta name="description" content="The exact semantics of every bayesq feature, and how each is tested.">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="index.html">bayes<span>q</span></a>
+  <nav>
+    <a href="docs.html">Docs</a>
+    <a href="use-cases.html">Use cases</a>
+    <a href="playground.html">Playground</a>
+    <a href="spec.html" class="here">Spec</a>
+  </nav>
+  <a class="gh" href="https://github.com/yamaceay/bayes">GitHub</a>
+</header>
+
+<div class="docs">
+<aside id="toc"></aside>
+<article>
+  <div class="note"><p>This is <a href="https://github.com/yamaceay/bayes/blob/master/SEMANTICS.md">SEMANTICS.md</a>, the definition every feature is implemented and tested against. For a gentler introduction, read <a href="docs.html">the docs</a>.</p></div>
+  <div id="spec"><p class="hint">Loading the spec…</p></div>
+</article>
+</div>
+
+<footer>bayesq · <a href="https://github.com/yamaceay/bayes">source on GitHub</a></footer>
+<script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
+<script>
+(async () => {
+  const box = document.getElementById("spec");
+  try {
+    const response = await fetch("SEMANTICS.md");
+    if (!response.ok) throw new Error(response.status);
+    box.innerHTML = marked.parse(await response.text());
+    const toc = document.getElementById("toc");
+    box.querySelectorAll("h1, h2").forEach((heading, i) => {
+      heading.id ||= "s" + i;
+      const a = document.createElement("a");
+      a.href = "#" + heading.id;
+      a.textContent = heading.textContent;
+      if (heading.tagName === "H1") a.style.fontWeight = "600";
+      toc.appendChild(a);
+    });
+    if (location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView();
+  } catch (error) {
+    box.innerHTML = '<p>Could not load the spec here. <a href="https://github.com/yamaceay/bayes/blob/master/SEMANTICS.md">Read it on GitHub.</a></p>';
+  }
+})();
+</script>
+</body>
+</html>

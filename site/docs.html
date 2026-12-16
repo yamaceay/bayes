@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Documentation · bayesq</title>
+<meta name="description" content="The bayesq guide: defining networks, the .bn format, learning from data, queries, interventions, explanations, sensitivity, d-separation and bayesq diff.">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="index.html">bayes<span>q</span></a>
+  <nav>
+    <a href="docs.html" class="here">Docs</a>
+    <a href="use-cases.html">Use cases</a>
+    <a href="playground.html">Playground</a>
+    <a href="spec.html">Spec</a>
+  </nav>
+  <a class="gh" href="https://github.com/yamaceay/bayes">GitHub</a>
+</header>
+
+<div class="docs">
+<aside>
+  <a href="#install">Install</a>
+  <a href="#quick-start">Quick start</a>
+  <a href="#concepts">The ideas in five minutes</a>
+  <a href="#defining">Defining a network</a>
+  <a class="sub" href="#cpt">cpt and values</a>
+  <a class="sub" href="#bn-format">The .bn format</a>
+  <a class="sub" href="#bif">BIF files</a>
+  <a class="sub" href="#fit">Learning from data</a>
+  <a href="#asking">Asking questions</a>
+  <a class="sub" href="#strings">Probability strings</a>
+  <a class="sub" href="#predict">predict and predict_proba</a>
+  <a class="sub" href="#batches">Batches</a>
+  <a class="sub" href="#do">Interventions</a>
+  <a href="#explain">Why did the belief change?</a>
+  <a href="#rank">What should I check next?</a>
+  <a href="#sensitivity">Which numbers matter?</a>
+  <a href="#graph">Graph questions</a>
+  <a href="#diff">Comparing versions</a>
+  <a href="#belief-tests">Belief tests</a>
+  <a href="#errors">Errors</a>
+  <a href="#reference">Reference</a>
+  <a href="#limits">Limits and roadmap</a>
+</aside>
+
+<article>
+<h1>Documentation</h1>
+<p>bayesq is a Python library for discrete Bayesian networks. This guide covers every feature with examples. For exact definitions, edge cases and how each is tested, see <a href="spec.html">the spec</a>.</p>
+
+<h2 id="install">Install</h2>
+<p>bayesq needs Python 3.12 or later. Its only dependency is numpy.</p>
+<pre>pip install git+https://github.com/yamaceay/bayes</pre>
+<p>That installs the <code>bayesq</code> module and the <code>bayesq</code> command. Or skip installing and use the <a href="playground.html">playground</a>, which runs the same library in your browser.</p>
+
+<h2 id="quick-start">Quick start</h2>
+<p>Rain and a sprinkler can each make the grass wet, and the sprinkler is rarely on when it rains:</p>
+<pre><span class="k">from</span> bayesq <span class="k">import</span> BayesNet
+
+net = BayesNet({
+    <span class="s">'Rain'</span>:      {<span class="s">'states'</span>: [<span class="s">'no'</span>, <span class="s">'yes'</span>], <span class="s">'cpt'</span>: {<span class="s">'yes'</span>: 0.2}},
+    <span class="s">'Sprinkler'</span>: {<span class="s">'states'</span>: [<span class="s">'off'</span>, <span class="s">'on'</span>], <span class="s">'parents'</span>: <span class="s">'Rain'</span>,
+                  <span class="s">'cpt'</span>: {<span class="s">'no'</span>: {<span class="s">'on'</span>: 0.4}, <span class="s">'yes'</span>: {<span class="s">'on'</span>: 0.01}}},
+    <span class="s">'GrassWet'</span>:  {<span class="s">'states'</span>: [<span class="s">'dry'</span>, <span class="s">'wet'</span>], <span class="s">'parents'</span>: [<span class="s">'Rain'</span>, <span class="s">'Sprinkler'</span>],
+                  <span class="s">'cpt'</span>: {(<span class="s">'no'</span>, <span class="s">'off'</span>): {<span class="s">'wet'</span>: 0.0}, (<span class="s">'no'</span>, <span class="s">'on'</span>): {<span class="s">'wet'</span>: 0.9},
+                          (<span class="s">'yes'</span>, <span class="s">'off'</span>): {<span class="s">'wet'</span>: 0.8}, (<span class="s">'yes'</span>, <span class="s">'on'</span>): {<span class="s">'wet'</span>: 0.99}}},
+})
+
+net.P(<span class="s">"Rain=yes | GrassWet=wet"</span>)                  <span class="c"># a probability</span>
+net.predict(<span class="s">'Rain'</span>, {<span class="s">'GrassWet'</span>: <span class="s">'wet'</span>})          <span class="c"># Rain's most likely state</span>
+net.predict_proba(<span class="s">'Rain'</span>, {<span class="s">'GrassWet'</span>: <span class="s">'wet'</span>})    <span class="c"># its whole distribution</span>
+net.P(<span class="s">"GrassWet=wet | do(Sprinkler=on)"</span>)          <span class="c"># what turning the sprinkler on does</span></pre>
+<p><a href="playground.html#model=sprinkler">Open this network in the playground.</a></p>
+
+<h2 id="concepts">The ideas in five minutes</h2>
+<p>A <b>Bayesian network</b> describes uncertain variables and how they influence each other. It has two parts:</p>
+<ul>
+  <li><b>A graph.</b> An arrow from A to B means A directly influences B. Here Rain → GrassWet and Sprinkler → GrassWet. The graph has no cycles.</li>
+  <li><b>A table per variable</b>, its <b>CPT</b> (conditional probability table): the probability of each of its states for each combination of its parents' states. A variable without parents just has a distribution.</li>
+</ul>
+<p>Together they define the probability of every combination of states. From that bayesq answers any question exactly:</p>
+<ul>
+  <li><b>Conditioning:</b> <code>P(Rain=yes | GrassWet=wet)</code> is how likely rain is once you have <i>seen</i> wet grass. Information flows against the arrows too: an effect is evidence for its causes.</li>
+  <li><b>Intervening:</b> <code>P(GrassWet=wet | do(Sprinkler=on))</code> is how likely wet grass is if you <i>turn on</i> the sprinkler yourself. Forcing a variable cuts it off from its causes, so turning on the sprinkler tells you nothing about the rain. Seeing it on would: it is rarely on in the rain.</li>
+  <li><b>Explaining away:</b> once the grass is wet, rain and the sprinkler compete to explain it. Learning the sprinkler was off makes rain more likely.</li>
+</ul>
+
+<h2 id="defining">Defining a network</h2>
+<p>A network is a dict from each variable's name to its spec:</p>
+<table>
+  <tr><th>Key</th><th>Meaning</th></tr>
+  <tr><td><code>parents</code></td><td>a list of names, or one name as a string; none if left out</td></tr>
+  <tr><td><code>states</code></td><td>the states in order, each a <code>str</code> or an <code>int</code>; without it, <code>0, 1, …</code></td></tr>
+  <tr><td><code>cpt</code></td><td>the probabilities by state name (below)</td></tr>
+  <tr><td><code>values</code></td><td>the same as a matrix (below)</td></tr>
+</table>
+<p>Any other key is an error, so a typo like <code>'parent'</code> is caught. A spec can also be just the parents (<code>{'Rain': [], 'Wet': 'Rain'}</code>) when the numbers will come from <a href="#fit"><code>fit</code></a>, or when you only ask <a href="#graph">graph questions</a>.</p>
+
+<h3 id="cpt">cpt and values</h3>
+<p><b><code>cpt</code></b> for a variable without parents is one distribution: a list in state order, or a dict from state to probability. A dict may leave out one state, which gets the rest: <code>{'yes': 0.2}</code> means <code>{'no': 0.8, 'yes': 0.2}</code>.</p>
+<p>For a variable with parents, <code>cpt</code> maps each combination of parent states to a distribution. The key is a tuple in <code>parents</code> order, or the bare state when there is one parent. Every combination must be present.</p>
+<p><b><code>values</code></b> is the matrix layout of pgmpy's <code>TabularCPD</code>: one row per state, one column per combination of parent states, with the last parent changing fastest. For <code>GrassWet</code> the columns are <code>(no, off), (no, on), (yes, off), (yes, on)</code>:</p>
+<pre><span class="s">'GrassWet'</span>: {<span class="s">'parents'</span>: [<span class="s">'Rain'</span>, <span class="s">'Sprinkler'</span>],
+             <span class="s">'values'</span>: [[1.0, 0.1, 0.2, 0.01],     <span class="c"># dry</span>
+                        [0.0, 0.9, 0.8, 0.99]]}    <span class="c"># wet</span></pre>
+<p>Each column must sum to 1 within 0.01. Columns are not renormalised; a column off by more than that is an error, as is a cycle in the graph.</p>
+<p><b>Inspecting.</b> <code>net.variables</code>, <code>net.states</code>, <code>net.parents</code> and <code>net.values('GrassWet')</code> return copies, in the layout above.</p>
+
+<h3 id="bn-format">The .bn format</h3>
+<p>Networks can also be written as plain text, which is easier to read, review and diff than Python:</p>
+<pre><span class="c"># comments start with #</span>
+Rain: no, yes
+Sprinkler: off, on
+GrassWet: dry, wet
+
+P(Rain=yes) = 0.2
+P(Sprinkler=on | Rain=no) = 0.4
+P(Sprinkler | Rain=yes) = 0.99, 0.01             <span class="c"># a whole column, in state order</span>
+P(GrassWet=wet | Rain=no, Sprinkler=off) = 0
+P(GrassWet=wet | Rain=no, Sprinkler=on) = 9/10   <span class="c"># fractions are fine</span>
+P(GrassWet=wet | Rain=yes, Sprinkler=off) = 0.8
+P(GrassWet=wet | Rain=yes, Sprinkler=on) = 0.99</pre>
+<ul>
+  <li><b>Declarations</b> (<code>Rain: no, yes</code>) list each variable's states, once. The network's variables come in this order.</li>
+  <li><b>Probability lines</b> give one entry, or a whole column with one number per state. As with <code>cpt</code>, a column given entry by entry may leave out one state. A column can't be given both ways.</li>
+  <li>A variable's parents are the ones named in its conditions. Conditions may be in any order, and statements may come in any order.</li>
+  <li>Names and states with spaces or punctuation go in double quotes: <code>"Grass wet": "very dry", wet</code>. A bare state that is a whole number, like <code>3</code>, is an <code>int</code>; <code>"3"</code> is a string.</li>
+</ul>
+<p>Every mistake is reported with its line number, for example <code>line 5: 'Wet' has parents [] here but ['Rain'] on line 4</code>.</p>
+<pre>net = BayesNet.read_bn(<span class="s">'sprinkler.bn'</span>)      <span class="c"># or BayesNet.parse_bn(text)</span>
+text = net.to_bn()                         <span class="c"># any network, back to text</span></pre>
+<p><code>to_bn()</code> writes exact values, so reading the text back gives the same network exactly. Use it to save a network learned with <code>fit</code>.</p>
+
+<h3 id="bif">BIF files</h3>
+<p>The <a href="https://www.bnlearn.com/bnrepository/">bnlearn repository</a> has dozens of published networks in the BIF format: Asia, Alarm, Child, Insurance and more.</p>
+<pre>alarm = BayesNet.read_bif(<span class="s">'alarm.bif'</span>)     <span class="c"># .bif or .bif.gz; or parse_bif(text)</span></pre>
+
+<h3 id="fit">Learning from data</h3>
+<p>Give the arrows and let data fill in the numbers. The data is a list of dicts or a pandas DataFrame, one row per case:</p>
+<pre>rows = [{<span class="s">'Rain'</span>: <span class="s">'yes'</span>, <span class="s">'GrassWet'</span>: <span class="s">'wet'</span>}, {<span class="s">'Rain'</span>: <span class="s">'no'</span>, <span class="s">'GrassWet'</span>: <span class="s">'dry'</span>},
+        {<span class="s">'Rain'</span>: <span class="s">'no'</span>, <span class="s">'GrassWet'</span>: <span class="s">'wet'</span>}, {<span class="s">'Rain'</span>: <span class="s">'no'</span>, <span class="s">'GrassWet'</span>: <span class="s">'dry'</span>}]
+
+net = BayesNet({<span class="s">'Rain'</span>: [], <span class="s">'GrassWet'</span>: <span class="s">'Rain'</span>}).fit(rows)
+net = BayesNet({<span class="s">'Rain'</span>: [], <span class="s">'GrassWet'</span>: <span class="s">'Rain'</span>}).fit(rows, pseudo_count=1)</pre>
+<ul>
+  <li>Each probability is a count: the share of rows with that state among rows with those parent states.</li>
+  <li><code>pseudo_count</code> adds the same number to every count (Dirichlet smoothing). It avoids hard zeros from small data.</li>
+  <li>A parent combination that never occurs gets a uniform distribution.</li>
+  <li>Declared <code>states</code> are kept; otherwise they are the values found in the data, sorted.</li>
+  <li>Every row needs a value for every variable; missing values are not supported yet.</li>
+</ul>
+<p><code>fit</code> returns the network, so you can chain a query onto it.</p>
+
+<h2 id="asking">Asking questions</h2>
+
+<h3 id="strings">Probability strings</h3>
+<p><code>net.P()</code> takes a question written as on paper. The <code>P( )</code> around it is optional.</p>
+<table>
+  <tr><th>Call</th><th>Returns</th></tr>
+  <tr><td><code>net.P("Rain=yes | GrassWet=wet")</code></td><td>a float</td></tr>
+  <tr><td><code>net.P("Rain | GrassWet=wet")</code></td><td>a <code>Distribution</code></td></tr>
+  <tr><td><code>net.P("Rain=yes, Sprinkler=off | GrassWet=wet")</code></td><td>a joint probability</td></tr>
+  <tr><td><code>net.P("Rain, Sprinkler")</code></td><td>a joint distribution</td></tr>
+  <tr><td><code>net.P("GrassWet=wet | do(Sprinkler=on), Rain=no")</code></td><td>with an intervention</td></tr>
+</table>
+<p>Either every target has a state (you get a number) or none does (you get a distribution). States are matched by their text, so <code>Dice=3</code> finds the int state <code>3</code>. Names used in strings must not contain <code>, | ( ) =</code>; use <code>predict_proba</code> for those.</p>
+
+<h3 id="predict">predict and predict_proba</h3>
+<pre>d = net.predict_proba(<span class="s">'Rain'</span>, {<span class="s">'GrassWet'</span>: <span class="s">'wet'</span>})
+d[<span class="s">'yes'</span>]            <span class="c"># one probability</span>
+d.to_dict()          <span class="c"># {'no': ..., 'yes': ...}</span>
+<span class="k">print</span>(d)             <span class="c"># a table</span>
+
+net.predict(<span class="s">'Rain'</span>, {<span class="s">'GrassWet'</span>: <span class="s">'wet'</span>})                     <span class="c"># the most likely state</span>
+net.predict([<span class="s">'Rain'</span>, <span class="s">'Sprinkler'</span>], {<span class="s">'GrassWet'</span>: <span class="s">'wet'</span>})      <span class="c"># the most likely pair, a dict</span></pre>
+<p>With several targets, <code>predict</code> returns the most likely <i>combination</i>, which can differ from each target's most likely state on its own. Ties go to the first state in order.</p>
+<p>A <code>Distribution</code> works like pgmpy's <code>DiscreteFactor</code>: <code>variables</code>, <code>cardinality</code>, <code>values</code>, <code>state_names</code>, <code>get_value(Rain='yes')</code>, and joint lookups like <code>d['yes', 'off']</code>.</p>
+
+<h3 id="batches">Batches</h3>
+<p>Pass a list of dicts or a DataFrame as the evidence to get one answer per row. In each row the target's own column and missing values (<code>None</code>, NaN) are ignored, so a test set can go in as it is:</p>
+<pre>net.predict(<span class="s">'Rain'</span>, test_df)          <span class="c"># a list of states</span>
+net.predict_proba(<span class="s">'Rain'</span>, test_df)    <span class="c"># a list of distributions</span></pre>
+
+<h3 id="do">Interventions</h3>
+<p>Add <code>do(...)</code> to a string, or pass <code>do=</code> to <code>predict</code>, <code>predict_proba</code>, <code>explain</code> and <code>rank_observations</code>:</p>
+<pre>net.P(<span class="s">"GrassWet=wet | do(Sprinkler=on)"</span>)
+net.predict_proba(<span class="s">'GrassWet'</span>, do={<span class="s">'Sprinkler'</span>: <span class="s">'on'</span>})</pre>
+<p><code>do(X=x)</code> removes X's own table and fixes it at x. Everything else, including evidence given with it, is computed in that changed network. Its causes keep their prior; its effects respond. Because every variable is in the model, this answers any interventional question exactly, with no do-calculus needed.</p>
+<div class="note"><p><b>Seeing is not doing.</b> In the <a href="use-cases.html#simpson">kidney-stone example</a>, patients who got treatment B recovered more often, but giving everyone treatment A would be better. Conditioning and intervening give opposite answers.</p></div>
+<p>bayesq and pgmpy's <code>CausalInference</code> differ in two cases, both explained in <a href="spec.html">the spec (§3)</a>: with evidence alongside <code>do</code>, and for questions about the causes of an intervened variable.</p>
+
+<h2 id="explain">Why did the belief change?</h2>
+<pre><span class="k">print</span>(net.explain(<span class="s">'Rain=yes'</span>, {<span class="s">'GrassWet'</span>: <span class="s">'wet'</span>, <span class="s">'Sprinkler'</span>: <span class="s">'off'</span>}))</pre>
+<p><code>explain</code> splits the change from the prior to the posterior among the pieces of evidence. The change is measured in <b>bits of log-odds</b>: +1 bit doubles the odds, −1 bit halves them. Each item's share is its <b>Shapley value</b>, its average effect over every order in which the evidence could arrive. The shares add up exactly to the total, and the order you list the evidence in doesn't matter.</p>
+<p>The result is an <code>Explanation</code> with <code>prior</code>, <code>posterior</code>, <code>total_bits</code> and <code>contributions</code>, a dict from each evidence variable to its bits, largest first. Printing it gives a short report.</p>
+<p>When the pieces of evidence are independent given the target (naive Bayes), each share is that item's log-likelihood ratio. When they interact, as when they explain each other away, the Shapley value shares the interaction fairly. A belief that is certain (0 or 1) has no finite log-odds and can't be explained. Exact Shapley values take 2<sup>n</sup> queries, so at most 12 evidence items are allowed.</p>
+
+<h2 id="rank">What should I check next?</h2>
+<pre>net.rank_observations(<span class="s">'Rain'</span>, {<span class="s">'GrassWet'</span>: <span class="s">'wet'</span>})
+<span class="c"># [('Sprinkler', bits), ...]  most informative first</span>
+
+net.rank_observations(<span class="s">'CodeBroken'</span>, seen, candidates=[<span class="s">'PassesOnRetry'</span>, <span class="s">'FailsLocally'</span>])</pre>
+<p>Each unobserved variable is scored by the <b>expected information gain</b> about the target: how much, on average, observing it would reduce the uncertainty about the target, in bits (the conditional mutual information). Repeating it after each observation turns any network into an adaptive questionnaire. <code>candidates</code> limits the list to the things you can actually check.</p>
+
+<h2 id="sensitivity">Which numbers matter?</h2>
+<pre>net.sensitivity(<span class="s">"Rain=yes | GrassWet=wet"</span>)
+<span class="c"># [('P(Rain=yes)', value), ...]  most influential first</span></pre>
+<p>For each CPT entry, the <b>sensitivity value</b> is how fast the answer changes as that entry changes, near its current value. When an entry changes, the rest of its column scales so it still sums to 1. A large value means the answer depends heavily on that estimate, so it is worth checking. Entries that can't affect the answer are left out. The query must give a state for every target.</p>
+
+<h2 id="graph">Graph questions</h2>
+<p>Some questions depend only on the arrows, not the numbers:</p>
+<pre>graph = BayesNet({<span class="s">'Rain'</span>: [], <span class="s">'Sprinkler'</span>: [], <span class="s">'GrassWet'</span>: [<span class="s">'Rain'</span>, <span class="s">'Sprinkler'</span>]})
+
+graph.d_separated(<span class="s">'Rain'</span>, <span class="s">'Sprinkler'</span>)                     <span class="c"># True</span>
+graph.d_separated(<span class="s">'Rain'</span>, <span class="s">'Sprinkler'</span>, given=<span class="s">'GrassWet'</span>)   <span class="c"># False</span>
+graph.active_path(<span class="s">'Rain'</span>, <span class="s">'Sprinkler'</span>, given=<span class="s">'GrassWet'</span>)   <span class="c"># ['Rain', 'GrassWet', 'Sprinkler']</span></pre>
+<p><b><code>d_separated(x, y, given)</code></b> is True when the graph alone guarantees that x and y are independent once <code>given</code> is known, whatever the numbers. Each argument is a name or a list of names.</p>
+<p><b><code>active_path(x, y, given)</code></b> shows why they are <i>not</i> independent. It returns a shortest route along which information flows, or <code>None</code>. Information passes through a chain or a common cause unless it is observed. It passes through a common effect (a <i>collider</i>, like GrassWet) only when that effect or something below it is observed. That is why wet grass connects rain and the sprinkler.</p>
+
+<h2 id="diff">Comparing versions</h2>
+<pre>$ bayesq diff old.bn new.bn
+$ bayesq diff old.bn new.bn -q <span class="s">"Rain=yes | GrassWet=wet"</span> -q <span class="s">"Sprinkler"</span> --threshold 0.005</pre>
+<p>The report has two parts:</p>
+<ul>
+  <li><b>Structure:</b> variables added (<code>+</code>) or removed (<code>-</code>), changed states or parents, and every CPT entry whose value changed (<code>~ P(Sprinkler=on | Rain=no): 0.4 -> 0.5</code>). Reordering parents alone is not a change.</li>
+  <li><b>Conclusions:</b> the probabilities that moved by more than the threshold (default 0.01), largest change first. By default these are every <code>P(X=x)</code>. With <code>-q</code>, they are your own questions; a question without states expands to all of them. Evidence that becomes impossible is shown as such.</li>
+</ul>
+<p>The command exits with <b>0</b> when nothing differs, <b>1</b> when something does and <b>2</b> on an error, so a CI job can flag model changes. Files ending in <code>.bif</code> are read as BIF, all others as <code>.bn</code>. The same comparison is available in Python:</p>
+<pre>d = old.diff(new, queries=[<span class="s">"Rain=yes | GrassWet=wet"</span>], threshold=0.01)
+d.structure      <span class="c"># list of lines</span>
+d.conclusions    <span class="c"># [(text, old, new), ...]</span>
+<span class="k">print</span>(d)</pre>
+
+<h2 id="belief-tests">Belief tests</h2>
+<p>Because <code>P()</code> returns plain numbers, the knowledge in a model can be tested like code. Put the conclusions the model must keep in ordinary pytest tests:</p>
+<pre><span class="k">def</span> test_beliefs():
+    net = BayesNet.read_bn(<span class="s">'model.bn'</span>)
+    <span class="k">assert</span> net.P(<span class="s">"Rain=yes | GrassWet=wet, Sprinkler=off"</span>) &gt; 0.9
+    <span class="k">assert</span> net.P(<span class="s">"GrassWet=wet | do(Sprinkler=on)"</span>) &gt; net.P(<span class="s">"GrassWet=wet"</span>)</pre>
+
+<h2 id="errors">Errors</h2>
+<p>Mistakes raise <code>ValueError</code> (or <code>TypeError</code> for an argument of the wrong kind) with a message that says what to do. For example:</p>
+<ul>
+  <li>an unknown variable or state, with the valid ones listed;</li>
+  <li>a CPT column that doesn't sum to 1, naming the column;</li>
+  <li>a cycle, naming the variables on it;</li>
+  <li>evidence that is impossible in the network (probability 0);</li>
+  <li>a variable both observed and intervened on, or both a target and evidence.</li>
+</ul>
+
+<h2 id="reference">Reference</h2>
+<table>
+  <tr><th>Call</th><th>Result</th></tr>
+  <tr><td><code>BayesNet(spec)</code></td><td>a network</td></tr>
+  <tr><td><code>BayesNet.read_bn(path)</code>, <code>parse_bn(text)</code></td><td>a network from <code>.bn</code> text</td></tr>
+  <tr><td><code>BayesNet.read_bif(path)</code>, <code>parse_bif(text)</code></td><td>a network from BIF</td></tr>
+  <tr><td><code>to_bn()</code></td><td><code>.bn</code> text</td></tr>
+  <tr><td><code>fit(data, pseudo_count=0)</code></td><td>the network, with CPTs learned from complete data</td></tr>
+  <tr><td><code>P(text)</code></td><td>a float or a <code>Distribution</code></td></tr>
+  <tr><td><code>predict(target, evidence=None, do=None)</code></td><td>the most likely state; a dict for several targets; a list for a batch</td></tr>
+  <tr><td><code>predict_proba(target, evidence=None, do=None)</code></td><td>a <code>Distribution</code>; a list for a batch</td></tr>
+  <tr><td><code>explain(target, evidence, do=None)</code></td><td>an <code>Explanation</code></td></tr>
+  <tr><td><code>rank_observations(target, evidence=None, do=None, candidates=None)</code></td><td><code>[(variable, bits), …]</code></td></tr>
+  <tr><td><code>sensitivity(text)</code></td><td><code>[(CPT entry, value), …]</code></td></tr>
+  <tr><td><code>d_separated(x, y, given=())</code></td><td><code>bool</code></td></tr>
+  <tr><td><code>active_path(x, y, given=())</code></td><td>a list of variables, or <code>None</code></td></tr>
+  <tr><td><code>diff(new, queries=None, threshold=0.01)</code></td><td>a <code>Diff</code></td></tr>
+  <tr><td><code>variables</code>, <code>states</code>, <code>parents</code>, <code>values(v)</code></td><td>the network's parts</td></tr>
+</table>
+
+<h2 id="limits">Limits and roadmap</h2>
+<p><b>What bayesq is for:</b> discrete networks small enough for exact answers, from a few variables up to the published networks of the bnlearn repository. Inference is exact (variable elimination), so its cost grows with how tangled the graph is. Very large or densely connected networks are out of reach.</p>
+<p><b>Not supported yet:</b></p>
+<ul>
+  <li>continuous variables;</li>
+  <li>learning with missing values or hidden variables (EM), and learning the arrows themselves;</li>
+  <li>decisions and utilities, value of information;</li>
+  <li>time: dynamic networks and hidden Markov models;</li>
+  <li>counterfactuals ("would the grass be wet had it not rained?");</li>
+  <li>uncertain probabilities, with a range on each answer.</li>
+</ul>
+<p>Decisions, time series, Markov models and EM are next on the roadmap. Follow progress <a href="https://github.com/yamaceay/bayes">on GitHub</a>.</p>
+</article>
+</div>
+
+<footer>bayesq · <a href="https://github.com/yamaceay/bayes">source on GitHub</a> · <a href="spec.html">spec</a></footer>
+</body>
+</html>

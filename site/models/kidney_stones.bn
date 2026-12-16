@@ -1,0 +1,17 @@
+# Simpson's paradox: kidney-stone treatments (Charig et al. 1986).
+# 700 patients. Large stones are harder to treat, and doctors chose
+# treatment A for them more often. The fractions are the study's counts.
+
+Size: small, large
+Treatment: A, B
+Recovered: no, yes
+
+P(Size=large) = 343/700
+
+P(Treatment=A | Size=small) = 87/357
+P(Treatment=A | Size=large) = 263/343
+
+P(Recovered=yes | Treatment=A, Size=small) = 81/87
+P(Recovered=yes | Treatment=A, Size=large) = 192/263
+P(Recovered=yes | Treatment=B, Size=small) = 234/270
+P(Recovered=yes | Treatment=B, Size=large) = 55/80

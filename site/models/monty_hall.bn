@@ -1,0 +1,22 @@
+# The Monty Hall problem. A prize is behind one of three doors. You pick a
+# door; the host, who knows where the prize is, opens another door with no
+# prize behind it. Should you switch?
+
+Prize: A, B, C
+Pick: A, B, C
+Opens: A, B, C
+
+P(Prize) = 1/3, 1/3, 1/3
+P(Pick) = 1/3, 1/3, 1/3
+
+# The host never opens your door or the prize door. When both other doors
+# are empty, he picks one at random.
+P(Opens | Prize=A, Pick=A) = 0, 1/2, 1/2
+P(Opens | Prize=A, Pick=B) = 0, 0, 1
+P(Opens | Prize=A, Pick=C) = 0, 1, 0
+P(Opens | Prize=B, Pick=A) = 0, 0, 1
+P(Opens | Prize=B, Pick=B) = 1/2, 0, 1/2
+P(Opens | Prize=B, Pick=C) = 1, 0, 0
+P(Opens | Prize=C, Pick=A) = 0, 1, 0
+P(Opens | Prize=C, Pick=B) = 1, 0, 0
+P(Opens | Prize=C, Pick=C) = 1/2, 1/2, 0

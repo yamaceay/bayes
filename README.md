@@ -8,6 +8,8 @@ Bayesian networks you can read, query and explain. Write probabilities the way y
 - Causal questions with `do(...)`, explanations in bits, "what should I check next?" and "which numbers matter?".
 - Every operation is defined in [SEMANTICS.md](SEMANTICS.md) and tested against brute-force enumeration, pgmpy and hand-computed textbook numbers.
 
+**[Website, docs and playground](https://yamaceay.github.io/bayes/)**: try it in your browser, no install needed. The site lives in `site/`; preview it with `python site/build.py && python -m http.server -d _site`.
+
 ## Install
 
 Requires Python 3.12 or newer.

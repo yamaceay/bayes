@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>bayesq: Bayesian networks you can read, query and explain</title>
+<meta name="description" content="A small Python library for Bayesian networks: write P(X | e) as you would on paper, ask causal questions with do(), and see why every belief changed.">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="index.html">bayes<span>q</span></a>
+  <nav>
+    <a href="docs.html">Docs</a>
+    <a href="use-cases.html">Use cases</a>
+    <a href="playground.html">Playground</a>
+    <a href="spec.html">Spec</a>
+  </nav>
+  <a class="gh" href="https://github.com/yamaceay/bayes">GitHub</a>
+</header>
+
+<main class="page">
+  <section class="hero">
+    <div>
+      <h1>Bayesian networks you can read, query and explain.</h1>
+      <p class="lead">Write <code>P(Rain | GrassWet=wet)</code> the way you would on paper. Ask what an intervention would do. See which evidence moved a belief, what to check next and which numbers matter.</p>
+      <div class="buttons">
+        <a class="button primary" href="playground.html">Try it in your browser</a>
+        <a class="button" href="docs.html">Read the docs</a>
+      </div>
+      <p class="install">Python 3.12+, one dependency (numpy):<br><code>pip install git+https://github.com/yamaceay/bayes</code></p>
+    </div>
+<pre><span class="k">from</span> bayesq <span class="k">import</span> BayesNet
+
+net = BayesNet.read_bn(<span class="s">'sprinkler.bn'</span>)
+
+net.P(<span class="s">"Rain=yes | GrassWet=wet"</span>)          <span class="c"># seeing</span>
+net.P(<span class="s">"GrassWet=wet | do(Sprinkler=on)"</span>)  <span class="c"># doing</span>
+
+<span class="k">print</span>(net.explain(<span class="s">'Rain=yes'</span>, {<span class="s">'GrassWet'</span>: <span class="s">'wet'</span>,
+                                <span class="s">'Sprinkler'</span>: <span class="s">'off'</span>}))
+net.rank_observations(<span class="s">'Rain'</span>, {<span class="s">'GrassWet'</span>: <span class="s">'wet'</span>})
+net.sensitivity(<span class="s">"Rain=yes | GrassWet=wet"</span>)</pre>
+  </section>
+
+  <section class="band">
+    <h2>Everything a small model needs</h2>
+    <p class="section-lead">From the first sketch of a model to a reviewed change in CI. Each feature has a precise definition in the spec and is tested against independent references.</p>
+    <div class="grid">
+      <div class="card">
+        <span class="tag">Write</span>
+        <h3>Readable models</h3>
+        <p>Named states and CPTs written by name, in Python or in a plain-text <code>.bn</code> file. Mistakes are reported with their line number.</p>
+<pre>Rain: no, yes
+P(Rain=yes) = 0.2
+P(Wet=wet | Rain=yes) = 0.9</pre>
+      </div>
+      <div class="card">
+        <span class="tag">Ask</span>
+        <h3>Questions as you write them</h3>
+        <p>Any conditional or joint probability, the most likely explanation, or one answer per row of a DataFrame.</p>
+<pre>net.P(<span class="s">"Rain | GrassWet=wet"</span>)
+net.predict(<span class="s">'Rain'</span>, test_rows)</pre>
+      </div>
+      <div class="card">
+        <span class="tag">Cause</span>
+        <h3>Seeing versus doing</h3>
+        <p><code>do(X=x)</code> sets a variable from outside, cutting its causes. Watch observing and intervening give opposite answers in Simpson's paradox.</p>
+<pre>net.P(<span class="s">"Recovered=yes | do(Treatment=A)"</span>)</pre>
+      </div>
+      <div class="card">
+        <span class="tag">Explain</span>
+        <h3>Why did the belief change?</h3>
+        <p>The change is split among the evidence with Shapley values in bits of log-odds. They add up exactly, and they show explaining away.</p>
+<pre>net.explain(<span class="s">'Rain=yes'</span>, evidence)</pre>
+      </div>
+      <div class="card">
+        <span class="tag">Diagnose</span>
+        <h3>What should I check next?</h3>
+        <p>Ranks the variables you haven't observed by the information each one would give about your question. Any network becomes an adaptive questionnaire.</p>
+<pre>net.rank_observations(<span class="s">'CodeBroken'</span>, seen)</pre>
+      </div>
+      <div class="card">
+        <span class="tag">Trust</span>
+        <h3>Which numbers matter?</h3>
+        <p>Sensitivity analysis ranks the CPT entries an answer depends on most, so you know which estimates deserve more care.</p>
+<pre>net.sensitivity(<span class="s">"Fire=yes | Smoke=yes"</span>)</pre>
+      </div>
+      <div class="card">
+        <span class="tag">Learn</span>
+        <h3>Numbers from data</h3>
+        <p>Give the arrows and let data fill in the probabilities, with optional smoothing. Or load one of the classic networks in BIF.</p>
+<pre>BayesNet({<span class="s">'Rain'</span>: [], <span class="s">'Wet'</span>: <span class="s">'Rain'</span>}).fit(rows)</pre>
+      </div>
+      <div class="card">
+        <span class="tag">Review</span>
+        <h3>What changed?</h3>
+        <p><code>bayesq diff</code> lists edited CPT entries and the conclusions that moved. It exits non-zero when one did, so CI can catch it.</p>
+<pre>bayesq diff old.bn new.bn</pre>
+      </div>
+      <div class="card">
+        <span class="tag">Structure</span>
+        <h3>How are they connected?</h3>
+        <p>d-separation answers whether the graph alone makes two variables independent. When it doesn't, <code>active_path</code> shows the route the information takes.</p>
+<pre>net.active_path(<span class="s">'Rain'</span>, <span class="s">'Sprinkler'</span>, given=<span class="s">'Wet'</span>)</pre>
+      </div>
+    </div>
+  </section>
+
+  <section class="band">
+    <h2>Where it helps</h2>
+    <div class="grid">
+      <a class="card" href="use-cases.html#ci"><span class="tag">Developers</span><h3>Is my CI flaky, or is my code broken?</h3><p>Diagnose a red build from its clues, and learn which check to run next.</p></a>
+      <a class="card" href="use-cases.html#medical"><span class="tag">Everyone</span><h3>The base-rate trap</h3><p>Why a positive result from a good test can still mean you are probably fine.</p></a>
+      <a class="card" href="use-cases.html#simpson"><span class="tag">Analysts</span><h3>Simpson's paradox</h3><p>When the treatment that looks worse in the data is the better choice.</p></a>
+      <a class="card" href="use-cases.html#monty"><span class="tag">Teaching</span><h3>Monty Hall</h3><p>The puzzle that fools experts, as three nodes you can click through.</p></a>
+      <a class="card" href="use-cases.html#clinic"><span class="tag">Experts</span><h3>A chest clinic</h3><p>A classic diagnostic network: symptoms, risk factors and what to test.</p></a>
+      <a class="card" href="use-cases.html#review"><span class="tag">Teams</span><h3>Models under review</h3><p>Belief tests and <code>bayesq diff</code> keep a shared model honest as it changes.</p></a>
+    </div>
+  </section>
+
+  <section class="band narrow">
+    <h2>Tested, not trusted</h2>
+    <p>Probability code can be wrong in ways that look plausible. Every feature of bayesq has a written definition in <a href="spec.html">the spec</a>, and the tests check it against independent references, never against bayesq itself:</p>
+    <ul>
+      <li><b>Brute force:</b> the full joint distribution, enumerated, on hundreds of random networks.</li>
+      <li><b>Other libraries:</b> pgmpy for inference and learning, on random networks and published ones such as Alarm, and for reading 24 published BIF files; networkx for d-separation.</li>
+      <li><b>Hand-worked numbers:</b> Simpson's paradox from the kidney-stone counts, Monty Hall's two in three, Bayes' rule by hand.</li>
+      <li><b>Known properties:</b> Shapley values add up exactly; sensitivity values match finite differences.</li>
+    </ul>
+    <p>Then bugs are planted on purpose to check that the tests catch them. Where bayesq and pgmpy disagree about interventions with evidence, the spec explains why.</p>
+  </section>
+
+  <section class="band narrow">
+    <h2>Scope</h2>
+    <p>bayesq is for discrete networks small enough for exact answers, from a handful of variables up to the classic published networks. It does not yet do continuous variables, approximate inference, learning with missing data, counterfactuals or decisions. See the <a href="docs.html#limits">limits</a>.</p>
+  </section>
+</main>
+
+<footer>bayesq · <a href="https://github.com/yamaceay/bayes">source on GitHub</a> · <a href="spec.html">spec</a></footer>
+</body>
+</html>

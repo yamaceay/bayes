@@ -1,0 +1,16 @@
+# The base-rate trap. A disease affects 1 person in 100. A test catches 90%
+# of cases but is also positive for 9% of healthy people. You test
+# positive: how worried should you be? A second, independent test helps.
+# (Illustrative numbers.)
+
+Disease: no, yes
+Test: negative, positive
+SecondTest: negative, positive
+
+P(Disease=yes) = 0.01
+
+P(Test=positive | Disease=yes) = 0.9
+P(Test=positive | Disease=no) = 0.09
+
+P(SecondTest=positive | Disease=yes) = 0.9
+P(SecondTest=positive | Disease=no) = 0.09

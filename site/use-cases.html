@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Use cases · bayesq</title>
+<meta name="description" content="Diagnosing flaky CI, the base-rate trap, Simpson's paradox, Monty Hall, a chest clinic and reviewing model changes, with bayesq.">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="index.html">bayes<span>q</span></a>
+  <nav>
+    <a href="docs.html">Docs</a>
+    <a href="use-cases.html" class="here">Use cases</a>
+    <a href="playground.html">Playground</a>
+    <a href="spec.html">Spec</a>
+  </nav>
+  <a class="gh" href="https://github.com/yamaceay/bayes">GitHub</a>
+</header>
+
+<main class="page">
+  <h1 style="margin-top:48px">Use cases</h1>
+  <p class="section-lead">Six problems where a small network gives a clearer answer than intuition. Each one opens in the playground with the evidence already set, so you can see the numbers and change them.</p>
+
+  <section class="case" id="ci">
+    <div>
+      <span class="who">Developers</span>
+      <h2>Is my CI flaky, or is my code broken?</h2>
+      <p>A test failed. It could be your change, a flaky test or a sick runner. Each cause leaves different clues: does it pass on retry, fail locally, has it flaked before, are other jobs failing?</p>
+      <p>The network weighs the clues together. <code>rank_observations</code> says which clue to check first, the one that tells you most about the cause. <code>explain</code> says which clues drove the verdict.</p>
+      <p>The numbers here are illustrative. Learn your own from your CI history with <code>fit</code>.</p>
+      <p><a class="button primary" href="playground.html#model=flaky_ci&amp;e=TestFailed:1&amp;focus=CodeBroken">Open in the playground</a></p>
+    </div>
+<pre>net = BayesNet.read_bn(<span class="s">'flaky_ci.bn'</span>)
+seen = {<span class="s">'TestFailed'</span>: <span class="s">'yes'</span>}
+
+net.P(<span class="s">"CodeBroken=yes | TestFailed=yes"</span>)
+
+<span class="c"># Which clue is worth checking first?</span>
+net.rank_observations(<span class="s">'CodeBroken'</span>, seen)
+
+<span class="c"># It passes on retry and has flaked before:</span>
+seen.update(PassesOnRetry=<span class="s">'yes'</span>, FlakedBefore=<span class="s">'yes'</span>)
+net.predict([<span class="s">'CodeBroken'</span>, <span class="s">'FlakyTest'</span>, <span class="s">'RunnerUnhealthy'</span>], seen)
+<span class="k">print</span>(net.explain(<span class="s">'FlakyTest=yes'</span>, seen))</pre>
+  </section>
+
+  <section class="case" id="medical">
+    <div>
+      <span class="who">Everyone</span>
+      <h2>The base-rate trap</h2>
+      <p>A disease affects one person in a hundred. A test catches 90% of cases and wrongly flags 9% of healthy people. You test positive. Most people guess you are probably ill. With these numbers, fewer than one in ten people who test positive are.</p>
+      <p>The rare disease means most positives come from the large healthy group. A second, independent positive test changes the picture a lot: click it and watch. The same arithmetic is behind the <i>prosecutor's fallacy</i>, where the chance of the evidence given innocence is mistaken for the chance of innocence given the evidence.</p>
+      <p><a class="button primary" href="playground.html#model=medical_test&amp;e=Test:1&amp;focus=Disease">Open in the playground</a></p>
+    </div>
+<pre>net = BayesNet.read_bn(<span class="s">'medical_test.bn'</span>)
+
+net.P(<span class="s">"Disease=yes | Test=positive"</span>)
+net.P(<span class="s">"Disease=yes | Test=positive, SecondTest=positive"</span>)
+
+<span class="c"># Each test's share of the change, in bits:</span>
+<span class="k">print</span>(net.explain(<span class="s">'Disease=yes'</span>,
+                  {<span class="s">'Test'</span>: <span class="s">'positive'</span>, <span class="s">'SecondTest'</span>: <span class="s">'positive'</span>}))
+
+<span class="c"># The answer is most sensitive to the base rate:</span>
+net.sensitivity(<span class="s">"Disease=yes | Test=positive"</span>)</pre>
+  </section>
+
+  <section class="case" id="simpson">
+    <div>
+      <span class="who">Analysts</span>
+      <h2>Simpson's paradox</h2>
+      <p>In a 1986 kidney-stone study, 83% of patients who got treatment B recovered against 78% with treatment A. Yet A was better for small stones <i>and</i> for large ones. Doctors had given A mostly to the harder large stones.</p>
+      <p>Observing is not doing. <code>P(Recovered | Treatment=A)</code> describes the patients who happened to get A. <code>P(Recovered | do(Treatment=A))</code> asks what would happen if everyone got A, and there A wins. In the playground, compare <b>Observe</b> and <b>Intervene</b> on the same click.</p>
+      <p><a class="button primary" href="playground.html#model=kidney_stones&amp;e=Treatment:0&amp;focus=Recovered">Open in the playground</a></p>
+    </div>
+<pre>net = BayesNet.read_bn(<span class="s">'kidney_stones.bn'</span>)
+
+<span class="c"># Seeing: B looks better...</span>
+net.P(<span class="s">"Recovered=yes | Treatment=A"</span>)
+net.P(<span class="s">"Recovered=yes | Treatment=B"</span>)
+
+<span class="c"># ...doing: A is better.</span>
+net.P(<span class="s">"Recovered=yes | do(Treatment=A)"</span>)
+net.P(<span class="s">"Recovered=yes | do(Treatment=B)"</span>)</pre>
+  </section>
+
+  <section class="case" id="monty">
+    <div>
+      <span class="who">Teaching</span>
+      <h2>Monty Hall</h2>
+      <p>You pick door A. The host, who knows where the prize is, opens door B to show it is empty. Should you switch to C? Switching wins two times in three. The host's choice carries information: he could not open your door or the prize door.</p>
+      <p>The model makes the reasoning visible. The prize and your pick are independent, until you see which door the host opened. That is a collider, and <code>active_path</code> shows it.</p>
+      <p><a class="button primary" href="playground.html#model=monty_hall&amp;e=Pick:0,Opens:1&amp;focus=Prize">Open in the playground</a></p>
+    </div>
+<pre>net = BayesNet.read_bn(<span class="s">'monty_hall.bn'</span>)
+
+net.P(<span class="s">"Prize | Pick=A, Opens=B"</span>)    <span class="c"># C is twice as likely as A</span>
+
+net.d_separated(<span class="s">'Prize'</span>, <span class="s">'Pick'</span>)                 <span class="c"># True</span>
+net.active_path(<span class="s">'Prize'</span>, <span class="s">'Pick'</span>, given=<span class="s">'Opens'</span>)
+<span class="c"># ['Prize', 'Opens', 'Pick']</span></pre>
+  </section>
+
+  <section class="case" id="clinic">
+    <div>
+      <span class="who">Domain experts</span>
+      <h2>A chest clinic</h2>
+      <p>The Asia network (Lauritzen &amp; Spiegelhalter, 1988) is a classic teaching model: a patient with shortness of breath could have bronchitis, tuberculosis or lung cancer, and smoking, a recent visit to Asia and an X-ray all bear on it.</p>
+      <p>It shows how a domain expert would work: write the model as text, ask what each symptom implies, rank the tests by what they would reveal, and find the probabilities the conclusion depends on, which are the ones worth checking against the literature. Larger networks from the bnlearn repository load with <code>read_bif</code>.</p>
+      <p><a class="button primary" href="playground.html#model=asia&amp;e=dysp:0&amp;focus=lung">Open in the playground</a></p>
+    </div>
+<pre>net = BayesNet.read_bn(<span class="s">'asia.bn'</span>)
+seen = {<span class="s">'dysp'</span>: <span class="s">'yes'</span>}
+
+net.predict_proba(<span class="s">'lung'</span>, seen)
+net.rank_observations(<span class="s">'lung'</span>, seen)       <span class="c"># X-ray or smoking history?</span>
+net.sensitivity(<span class="s">"lung=yes | dysp=yes"</span>)
+
+<span class="c"># 37 variables, from the bnlearn repository:</span>
+alarm = BayesNet.read_bif(<span class="s">'alarm.bif'</span>)</pre>
+  </section>
+
+  <section class="case" id="review">
+    <div>
+      <span class="who">Teams</span>
+      <h2>Models under review</h2>
+      <p>A model shared by a team changes over time: someone updates a number, adds a cause, learns new CPTs from fresh data. Two tools keep it honest.</p>
+      <p><b>Belief tests</b> are ordinary tests for the conclusions the model must keep. <b><code>bayesq diff</code></b> shows what an edit changed, both the entries and the conclusions that moved. It exits with 1 when something moved, so it can gate a pull request.</p>
+      <p><a class="button" href="docs.html#diff">Read about diff</a></p>
+    </div>
+<pre><span class="c"># test_model.py, run by pytest in CI</span>
+<span class="k">def</span> test_beliefs():
+    net = BayesNet.read_bn(<span class="s">'model.bn'</span>)
+    <span class="k">assert</span> net.P(<span class="s">"Fire=yes | Smoke=yes"</span>) &gt; <span class="s">0.5</span>
+
+<span class="c"># in review</span>
+$ bayesq diff main/model.bn model.bn \
+      -q <span class="s">"Fire=yes | Smoke=yes"</span>
+Structure:
+  ~ P(Smoke=yes | Fire=no): ... -&gt; ...
+Conclusions that moved by more than 0.01:
+  P(Fire=yes | Smoke=yes)  ... -&gt; ...</pre>
+  </section>
+</main>
+
+<footer>bayesq · <a href="https://github.com/yamaceay/bayes">source on GitHub</a> · <a href="spec.html">spec</a></footer>
+</body>
+</html>

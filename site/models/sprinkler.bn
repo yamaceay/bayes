@@ -1,0 +1,15 @@
+# The sprinkler network, in the .bn text format.
+
+Rain: no, yes
+Sprinkler: off, on
+GrassWet: dry, wet
+
+P(Rain=yes) = 0.2
+
+P(Sprinkler=on | Rain=no) = 0.4
+P(Sprinkler=on | Rain=yes) = 0.01
+
+P(GrassWet=wet | Rain=no, Sprinkler=off) = 0
+P(GrassWet=wet | Rain=no, Sprinkler=on) = 0.9
+P(GrassWet=wet | Rain=yes, Sprinkler=off) = 0.8
+P(GrassWet=wet | Rain=yes, Sprinkler=on) = 0.99

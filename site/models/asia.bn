@@ -1,0 +1,40 @@
+# Asia (Lauritzen & Spiegelhalter 1988): a toy chest clinic.
+# A visit to Asia raises the risk of tuberculosis, smoking that of lung
+# cancer and bronchitis. Both diseases can show on an X-ray ("either" is
+# "tuberculosis or lung cancer"), and either disease or bronchitis can
+# cause shortness of breath (dyspnoea).
+
+asia: yes, no
+smoke: yes, no
+tub: yes, no
+lung: yes, no
+bronc: yes, no
+either: yes, no
+xray: yes, no
+dysp: yes, no
+
+P(asia=yes) = 0.01
+P(smoke=yes) = 0.5
+
+P(tub=yes | asia=yes) = 0.05
+P(tub=yes | asia=no) = 0.01
+
+P(lung=yes | smoke=yes) = 0.1
+P(lung=yes | smoke=no) = 0.01
+
+P(bronc=yes | smoke=yes) = 0.6
+P(bronc=yes | smoke=no) = 0.3
+
+# "either" is a logical OR of lung and tub.
+P(either=yes | lung=yes, tub=yes) = 1
+P(either=yes | lung=yes, tub=no) = 1
+P(either=yes | lung=no, tub=yes) = 1
+P(either=yes | lung=no, tub=no) = 0
+
+P(xray=yes | either=yes) = 0.98
+P(xray=yes | either=no) = 0.05
+
+P(dysp=yes | bronc=yes, either=yes) = 0.9
+P(dysp=yes | bronc=yes, either=no) = 0.8
+P(dysp=yes | bronc=no, either=yes) = 0.7
+P(dysp=yes | bronc=no, either=no) = 0.1

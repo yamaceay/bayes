@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Playground · bayesq</title>
+<meta name="description" content="Build a Bayesian network in your browser, set evidence by clicking, and see why the beliefs changed. Runs bayesq locally with Pyodide.">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+</head>
+<body class="play">
+<header class="top">
+  <a class="brand" href="index.html">bayes<span>q</span></a>
+  <nav>
+    <a href="docs.html">Docs</a>
+    <a href="use-cases.html">Use cases</a>
+    <a href="playground.html" class="here">Playground</a>
+    <a href="spec.html">Spec</a>
+  </nav>
+  <a class="gh" href="https://github.com/yamaceay/bayes">GitHub</a>
+</header>
+
+<main class="workspace">
+  <section class="left">
+    <div class="row">
+      <select id="examples" aria-label="Example network">
+        <option value="sprinkler">Sprinkler</option>
+        <option value="flaky_ci">Is my CI flaky?</option>
+        <option value="medical_test">Medical test</option>
+        <option value="monty_hall">Monty Hall</option>
+        <option value="kidney_stones">Kidney stones (Simpson)</option>
+        <option value="asia">Asia chest clinic</option>
+        <option value="" disabled id="custom-option">Your network</option>
+      </select>
+      <button class="button small" id="apply" title="Ctrl+Enter">Apply</button>
+    </div>
+    <textarea id="editor" spellcheck="false" wrap="off" aria-label="Network in the .bn format"></textarea>
+    <div class="status" id="status"></div>
+    <div class="row">
+      <label class="button small" title="Open a .bn or .bif file">Open file<input type="file" id="file" accept=".bn,.bif,.txt" hidden></label>
+      <button class="button small" id="download">Download .bn</button>
+      <button class="button small" id="share">Copy link</button>
+    </div>
+    <p class="hint">One line per variable (<code>Rain: no, yes</code>), then probabilities (<code>P(Wet=wet | Rain=yes) = 0.9</code>). <a href="docs.html#bn-format">Format</a></p>
+  </section>
+
+  <section class="canvas" id="canvas">
+    <div class="loading" id="loading"><div class="spinner"></div><div id="loading-text">Loading Python…</div></div>
+    <div style="position:absolute;top:12px;left:14px;z-index:2" class="row">
+      <div class="mode" role="group" aria-label="Click mode">
+        <button id="mode-observe" class="on" title="Clicking a state observes it: P(… | X=x)">Observe</button>
+        <button id="mode-do" title="Clicking a state sets it by intervention: P(… | do(X=x))">Intervene</button>
+      </div>
+      <div class="chips" id="chips"></div>
+      <button class="button small" id="clear" hidden>Clear</button>
+    </div>
+    <svg class="graph" id="graph" xmlns="http://www.w3.org/2000/svg"></svg>
+  </section>
+
+  <section class="right panel" id="panel">
+    <h3>Start here</h3>
+    <p>Click a <b>state</b> in a node to observe it; click it again to clear it. Switch to <b>Intervene</b> to set a variable from outside instead, cutting its causes.</p>
+    <p>Click a node's <b>name</b> to ask why its belief changed, what to check next and which numbers matter. Drag names to move nodes.</p>
+  </section>
+</main>
+
+<script src="playground.js"></script>
+</body>
+</html>

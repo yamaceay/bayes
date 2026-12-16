@@ -1,0 +1,45 @@
+# Is my CI flaky, or is my code broken? Three possible causes of a red
+# build and the clues you can check. Illustrative numbers: replace them
+# with your own, or learn them from your CI history with fit().
+
+CodeBroken: no, yes
+FlakyTest: no, yes
+RunnerUnhealthy: no, yes
+TestFailed: no, yes
+PassesOnRetry: no, yes
+FailsLocally: no, yes
+OtherJobsFailing: no, yes
+FlakedBefore: no, yes
+DiffTouchesCode: no, yes
+
+P(CodeBroken=yes) = 0.2
+P(FlakyTest=yes) = 0.15
+P(RunnerUnhealthy=yes) = 0.05
+
+# Noisy OR: each cause can fail the test on its own (broken code 95%,
+# a flaky test 30%, a sick runner 60%), plus a 1% leak.
+P(TestFailed=yes | CodeBroken=no, FlakyTest=no, RunnerUnhealthy=no) = 0.01
+P(TestFailed=yes | CodeBroken=no, FlakyTest=no, RunnerUnhealthy=yes) = 0.604
+P(TestFailed=yes | CodeBroken=no, FlakyTest=yes, RunnerUnhealthy=no) = 0.307
+P(TestFailed=yes | CodeBroken=no, FlakyTest=yes, RunnerUnhealthy=yes) = 0.7228
+P(TestFailed=yes | CodeBroken=yes, FlakyTest=no, RunnerUnhealthy=no) = 0.9505
+P(TestFailed=yes | CodeBroken=yes, FlakyTest=no, RunnerUnhealthy=yes) = 0.9802
+P(TestFailed=yes | CodeBroken=yes, FlakyTest=yes, RunnerUnhealthy=no) = 0.96535
+P(TestFailed=yes | CodeBroken=yes, FlakyTest=yes, RunnerUnhealthy=yes) = 0.98614
+
+P(PassesOnRetry=yes | CodeBroken=no, FlakyTest=no) = 0.95
+P(PassesOnRetry=yes | CodeBroken=no, FlakyTest=yes) = 0.7
+P(PassesOnRetry=yes | CodeBroken=yes, FlakyTest=no) = 0.03
+P(PassesOnRetry=yes | CodeBroken=yes, FlakyTest=yes) = 0.1
+
+P(FailsLocally=yes | CodeBroken=no) = 0.03
+P(FailsLocally=yes | CodeBroken=yes) = 0.85
+
+P(OtherJobsFailing=yes | RunnerUnhealthy=no) = 0.05
+P(OtherJobsFailing=yes | RunnerUnhealthy=yes) = 0.7
+
+P(FlakedBefore=yes | FlakyTest=no) = 0.05
+P(FlakedBefore=yes | FlakyTest=yes) = 0.6
+
+P(DiffTouchesCode=yes | CodeBroken=no) = 0.4
+P(DiffTouchesCode=yes | CodeBroken=yes) = 0.9
