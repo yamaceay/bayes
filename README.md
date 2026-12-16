@@ -55,33 +55,62 @@ python3 -m examples.01_water
 
 ## Illustrative Use Case
 
-Here's a simple example to illustrate how to use `bayesq`:
-
 ```python
 from bayesq import BayesModel
 
 model = BayesModel.given([
-  {'variable': 'Rain', 'values': [[0.8], [0.2]]},
-  {'variable': 'Sprinkler', 'values': [[0.99, 0.01], [0.6, 0.4]], 'evidences': ['Rain']},
-  {'variable': 'GrassWet', 'values': [[0.9, 0.1, 0.1, 0.01], [0.1, 0.9, 0.9, 0.99]], 'evidences': ['Rain', 'Sprinkler']}
+  {'variable': 'Rain', 'states': ['no', 'yes'], 'cpt': {'yes': 0.2}},
+  {'variable': 'Sprinkler', 'states': ['off', 'on'], 'evidences': ['Rain'],
+   'cpt': {'no': {'on': 0.01}, 'yes': {'on': 0.4}}},
+  {'variable': 'GrassWet', 'states': ['dry', 'wet'], 'evidences': ['Rain', 'Sprinkler'],
+   'cpt': {('no', 'off'): {'wet': 0.1}, ('no', 'on'): {'wet': 0.9},
+           ('yes', 'off'): {'wet': 0.9}, ('yes', 'on'): {'wet': 0.99}}},
 ])
 
-result = model\
-  .when(variables = ['GrassWet'], evidences = {'Rain': 1})\
-  .then()
-
-print(f"Variables: {result.variables}")
-print(f"Evidences: {result.evidences}")
-print(f"Computed Probability Distribution: {result.cpd}")
+model.P("GrassWet=wet | Rain=yes")            # 0.936
+model.P("Rain=yes | GrassWet=wet")            # 0.684
+print(model.P("Rain | GrassWet=wet"))         # the whole distribution, as a table
+model.P("GrassWet=wet | do(Sprinkler=on)")    # 0.918: turning the sprinkler on
+model.when('Rain', {'GrassWet': 'wet'}).then().map()   # {'Rain': 'yes'}
 ```
 
-In this example, we define a simple Bayesian Network with three variables: `Rain`, `Sprinkler`, and `GrassWet`. We then query the probability of `GrassWet` given that `Rain` is true.
+Each distribution in `cpt` may leave out one state, which gets the rest of the probability: `{'yes': 0.2}` means `{'no': 0.8, 'yes': 0.2}`. For a variable with parents, `cpt` maps each combination of parent states (a tuple, or a bare state for one parent) to a distribution.
 
-### How to write `values`
+### `P("...")` strings
 
-`values` has **one row per state** of the variable and **one column per combination of its parents' states**, with the last parent changing fastest. Each column is a distribution and must sum to 1. For `GrassWet` above, the columns are `(Rain=0, Sprinkler=0)`, `(0, 1)`, `(1, 0)`, `(1, 1)`.
+Write the query as on paper: `P("A=a, B=b | C=c, do(D=d)")`. If every variable before `|` has a state, you get a number; if none has, you get the distribution. The exact rules are in [SEMANTICS.md](SEMANTICS.md#6-probability-strings).
 
-States are numbered from 0 in the order of the rows.
+### Belief tests
+
+`P()` makes the knowledge in a model testable. Put the conclusions it must keep in ordinary tests, so a change to a CPT that breaks one fails CI:
+
+```python
+def test_beliefs():
+    assert model.P("Rain=yes | GrassWet=wet") > 0.5
+    assert model.P("GrassWet=wet | do(Sprinkler=on)") > model.P("GrassWet=wet")
+```
+
+### Writing the CPT as a matrix
+
+Instead of `cpt` you can give `values`: **one row per state** and **one column per combination of parent states**, with the last parent changing fastest (pgmpy's layout). Each column must sum to 1. Without `states`, states are numbered from 0.
+
+```python
+model = BayesModel.given([
+  {'variable': 'Rain', 'values': [[0.8], [0.2]]},
+  {'variable': 'Sprinkler', 'values': [[0.99, 0.6], [0.01, 0.4]], 'evidences': ['Rain']},
+  {'variable': 'GrassWet', 'values': [[0.9, 0.1, 0.1, 0.01], [0.1, 0.9, 0.9, 0.99]], 'evidences': ['Rain', 'Sprinkler']}
+])
+result = model.when(['GrassWet'], {'Rain': 1}).then()   # P(GrassWet | Rain=1)
+print(result)
+```
+
+For `GrassWet`, the columns are `(Rain=0, Sprinkler=0)`, `(0, 1)`, `(1, 0)`, `(1, 1)`.
+
+### Real networks
+
+```python
+asia = BayesModel.read_bif('asia.bif')   # .bif or .bif.gz, e.g. from the bnlearn repository
+```
 
 ## API Documentation
 
@@ -95,7 +124,11 @@ Initializes a Bayesian Network model.
 
 **Arguments:**
 
-- `probs`: A list of dictionaries, one per variable, in any order: `variable` (its name), `values` (its CPT, see above) and optionally `evidences` (its parents).
+- `probs`: A list of dictionaries, one per variable, in any order: `variable` (its name), its CPT as `cpt` or `values` (see above), and optionally `evidences` (its parents) and `states` (its state names, `str` or `int`).
+
+#### `read_bif(path)` / `parse_bif(text)` -> BayesModelInstance
+
+Read a network in the BIF format of the bnlearn repository. States are kept as strings.
 
 **Returns:**
 
@@ -105,7 +138,7 @@ Initializes a Bayesian Network model.
 
 An instance of a Bayesian Network model.
 
-#### `when(variables: List[str] | str, evidences: Dict[str, int] = None) -> Query`
+#### `when(variables: List[str] | str, evidences: Dict[str, state] = None) -> Query`
 
 Describes the query P(variables | evidences). Names and states are checked here.
 
@@ -118,6 +151,14 @@ Describes the query P(variables | evidences). Names and states are checked here.
 
 - A new `Query`. Each call returns its own, so earlier queries and results never change.
 
+#### `P(text: str) -> float | Factor`
+
+Evaluates a probability string such as `"Rain=yes | GrassWet=wet, do(Sprinkler=on)"`; see above.
+
+#### `parents(variable) -> List[str]`, `values(variable) -> ndarray`, `nodes`
+
+Inspect the model: a variable's parents (in CPT column order), its CPT in the `values` layout, and `nodes[variable]`, its states.
+
 #### `d_separated(x, y, given=()) -> bool`
 
 Whether `x` and `y` are d-separated by `given` in the network's graph. `True` means they are independent given `given` whatever the CPT numbers are. It is a property of the graph: `False` does not guarantee that these particular numbers make them dependent.
@@ -129,7 +170,7 @@ model.d_separated('Sprinkler', 'Rain', given='GrassWet')  # False
 
 ### Query
 
-#### `do(interventions: Dict[str, int]) -> Query`
+#### `do(interventions: Dict[str, state]) -> Query`
 
 Sets each variable to a state from outside, cutting it off from its causes, and returns a new query for P(variables | do(interventions), evidences). Evidence is conditioned on after the intervention.
 
@@ -157,6 +198,10 @@ Holds the result of a Bayesian Network query.
 - `evidences`: Evidence variables and their observed values.
 - `do`: Intervened variables and their forced states.
 - `cpd`: The computed distribution, a `Factor`.
+
+#### `map() -> Dict[str, state]`
+
+The most probable joint assignment of the queried variables. For several variables this can differ from each one's own most likely state.
 
 ### Factor
 

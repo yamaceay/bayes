@@ -9,10 +9,40 @@ parents pa(Vi) and a CPT P(Vi | pa(Vi)).
 
 ## 1. Model
 
-**Input.** `BayesModel.given([{'variable', 'values', 'evidences'?}, ...])`.
-`values` has one row per state of the variable and one column per combination
-of parent states, the last parent changing fastest (the pgmpy `TabularCPD`
-layout). Variables may be listed in any order.
+**Input.** `BayesModel.given([{'variable', 'values' | 'cpt', 'evidences'?, 'states'?}, ...])`.
+Variables may be listed in any order.
+
+**States.** `states` lists a variable's states in order. Each must be a `str`
+or an `int` (not `bool`), with no two equal and no two with the same `str()`
+(so `1` and `'1'` cannot both be states). Without `states`, a variable's
+states are `0, 1, ..., k-1`. Everywhere a state is given (evidence, `do`,
+`get_value`, `P("...")`), it must be one of these values exactly: with
+`states=['no', 'yes']`, `'yes'` is valid and `1` is not. Ints match ints
+(numpy integers included); `1.0` and `True` match nothing.
+
+**`values`** has one row per state and one column per combination of parent
+states, the last parent changing fastest (the pgmpy `TabularCPD` layout).
+
+**`cpt`** is the same table written by name; exactly one of `values` and
+`cpt` must be given.
+
+- A **distribution** is a list with one probability per state, in order, or
+  a dict from state to probability. A dict may leave out **at most one**
+  state, which then gets 1 minus the others' sum; that sum may exceed 1 by at
+  most 1e-9 (rounding), and the left-out state then gets 0.
+- For a variable **without parents**, `cpt` is one distribution.
+- For a variable **with parents**, `cpt` is a dict from parent states to a
+  distribution. The key is a tuple of parent states in `evidences` order;
+  with one parent it may also be the bare state. Every combination must
+  appear exactly once (`'no'` and `('no',)` are the same key).
+
+Without `states`, a variable defined by `cpt` needs at least one
+distribution written as a list; its length gives the number of states.
+
+`cpt` is turned into `values` and then validated exactly like `values`.
+
+**Inspection.** `model.nodes[v]` is v's states, `model.parents(v)` its parents
+in column order, and `model.values(v)` its CPT in the `values` layout.
 
 **Validity.** A model is rejected with `ValueError` when:
 
@@ -99,6 +129,24 @@ Tests: `test_causal.py` (against brute force of the truncated product, the
 hand-computed kidney-stone example, the adjustment formula, the properties
 above, and pgmpy where pgmpy is correct).
 
+## 3a. Most likely assignment
+
+`result.map()` on the result of any query (observational or
+interventional) returns a dict giving, for each queried variable, its state
+in the single most probable **joint** assignment:
+
+    argmax_q P(Q=q | do(X=x), E=e)
+
+Variables not in Q are summed out first (this is "marginal MAP" over Q; it
+equals the most probable explanation when Q is every variable not in E or X).
+The joint argmax can differ from taking each variable's own most likely
+state. Ties go to the first assignment in the order of Q and of each
+variable's states. Matches pgmpy `VariableElimination.map_query` whenever the
+maximum is unique.
+
+Tests: `test_named.py` (against brute force, pgmpy, and a hand-made case where
+the joint and per-variable answers differ).
+
 ## 4. Counterfactuals (not supported)
 
 Counterfactuals ("would the grass be wet had it not rained, given that it
@@ -126,3 +174,47 @@ computed with the reachability algorithm (Koller & Friedman, Alg. 3.1).
 Tests: `test_dseparation.py` (against `networkx.is_d_separator`, textbook
 chain/fork/collider cases, and a check that d-separation implies numerical
 independence in the brute-force joint).
+
+## 6. Probability strings
+
+`model.P("...")` evaluates a query written in Bayes notation:
+
+    P   := ['P('] query ['|' cond (',' cond)*] [')']
+    query := item (',' item)*
+    item  := name | name '=' state
+    cond  := name '=' state | 'do(' name '=' state (',' name '=' state)* ')'
+
+- If **every** query item has a state, the result is that probability, a
+  `float`: `P("Rain=yes | GrassWet=wet")` is P(Rain=yes | GrassWet=wet).
+- If **no** query item has a state, the result is the distribution, a
+  `Factor`: `P("Rain | GrassWet=wet")`.
+- Mixing the two, or a condition without a state, is a `ValueError`.
+- Each part is split at the **first** `=`, and names and states are matched
+  after trimming spaces. A state is matched by its `str()`, so states
+  `0, 1` are written `X=1`. Names and states used in strings must not contain
+  `,`, `|`, `(` or `)`, and names must not contain `=`; use `when()` for
+  those.
+- `P(s)` gives the same number as the equivalent `when(...).do(...).then()`
+  call; all argument checks of sections 2-3 apply.
+
+Tests: `test_named.py`.
+
+## 7. BIF files
+
+`BayesModel.read_bif(path)` (`.gz` allowed) and `BayesModel.parse_bif(text)`
+read the Bayesian Interchange Format used by the bnlearn repository:
+
+- `variable NAME { type discrete [ k ] { s1, ..., sk }; }` gives the states
+  in order; `property` lines and the `network` block are ignored;
+- `probability ( X ) { table p1, ..., pk; }` for a variable without parents;
+- `probability ( X | A, B ) { (a, b) p1, ..., pk; ... }` one line per parent
+  combination; parents in the order given; every combination must appear;
+- `//` and `/* */` comments are ignored.
+
+`table` for a variable with parents and `default` lines are rejected rather
+than guessed: no bundled bnlearn file uses them, so there is nothing to check
+their column order against.
+
+States are kept as strings and parents keep their order. Tests:
+`test_bif.py` (every bnlearn network bundled with pgmpy, 24 files, against
+pgmpy's reader: same variables, states, parents and CPT values).
