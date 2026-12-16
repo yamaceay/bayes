@@ -39,6 +39,8 @@
   <a href="#rank">What should I check next?</a>
   <a href="#sensitivity">Which numbers matter?</a>
   <a href="#decide">What should I do?</a>
+  <a href="#time">Time series</a>
+  <a class="sub" href="#hmm">Hidden Markov models</a>
   <a href="#graph">Graph questions</a>
   <a href="#diff">Comparing versions</a>
   <a href="#belief-tests">Belief tests</a>
@@ -231,6 +233,48 @@ d.expected    <span class="c"># {'no': ..., 'yes': ...}</span>
 net.value_of_information(<span class="s">'Treat'</span>, utility, evidence, candidates=[<span class="s">'Test'</span>, <span class="s">'Scan'</span>])</pre>
 <p>Compare it with the cost of a test to decide whether the test is worth doing. Where <a href="#rank"><code>rank_observations</code></a> asks what tells you most, this asks what would change what you <i>do</i>.</p>
 
+<h2 id="time">Time series</h2>
+<p>A <b>dynamic Bayesian network</b> describes one time step and repeats it. A parent written <code>Rain[t-1]</code> is the variable at the previous step. Any other parent is in the same step:</p>
+<pre><span class="k">from</span> bayesq <span class="k">import</span> DynamicBayesNet
+
+dbn = DynamicBayesNet(
+    transition={
+        <span class="s">'Rain'</span>:     {<span class="s">'states'</span>: [<span class="s">'no'</span>, <span class="s">'yes'</span>], <span class="s">'parents'</span>: <span class="s">'Rain[t-1]'</span>,
+                     <span class="s">'cpt'</span>: {<span class="s">'no'</span>: {<span class="s">'yes'</span>: 0.3}, <span class="s">'yes'</span>: {<span class="s">'yes'</span>: 0.7}}},
+        <span class="s">'Umbrella'</span>: {<span class="s">'states'</span>: [<span class="s">'no'</span>, <span class="s">'yes'</span>], <span class="s">'parents'</span>: <span class="s">'Rain'</span>,
+                     <span class="s">'cpt'</span>: {<span class="s">'no'</span>: {<span class="s">'yes'</span>: 0.2}, <span class="s">'yes'</span>: {<span class="s">'yes'</span>: 0.9}}},
+    },
+    initial={<span class="s">'Rain'</span>: {<span class="s">'cpt'</span>: {<span class="s">'yes'</span>: 0.5}}},     <span class="c"># step 0 has no previous step</span>
+)</pre>
+<ul>
+  <li><b>Step 0</b> uses <code>initial</code>. A variable that looks back needs an initial spec; any other variable uses its transition spec at step 0 unless you give one. Only the previous step can be referred to.</li>
+  <li><b>Observations</b> are a list with one dict per step; use <code>{}</code> for a step where nothing was seen.</li>
+</ul>
+<pre>days = [{<span class="s">'Umbrella'</span>: <span class="s">'yes'</span>}, {<span class="s">'Umbrella'</span>: <span class="s">'yes'</span>}, {}]
+
+dbn.filter(<span class="s">'Rain'</span>, days)        <span class="c"># each day: P(Rain | what was seen up to that day)</span>
+dbn.smooth(<span class="s">'Rain'</span>, days)        <span class="c"># each day: P(Rain | everything seen)</span>
+dbn.most_likely(<span class="s">'Rain'</span>, days)   <span class="c"># the most likely sequence of states (Viterbi)</span>
+dbn.forecast(<span class="s">'Rain'</span>, days, 3)   <span class="c"># the next three days</span></pre>
+<p><b>Filtering</b> is what you knew at the time; <b>smoothing</b> revises each day in the light of later days. <code>most_likely</code> picks the single most likely <i>sequence</i>, which can differ from each day's most likely state.</p>
+<p><b>Everything else works too.</b> <code>dbn.unroll(T)</code> is an ordinary <code>BayesNet</code> over <code>Rain[0]</code>, …, <code>Rain[T-1]</code>, so P strings, <code>do()</code>, <code>explain</code>, sensitivity and decisions all apply:</p>
+<pre>net = dbn.unroll(5)
+net.P(<span class="s">"Rain[4]=yes | Umbrella[0]=yes, Umbrella[1]=no"</span>)
+net.explain(<span class="s">'Rain[2]=yes'</span>, {<span class="s">'Umbrella[1]'</span>: <span class="s">'yes'</span>, <span class="s">'Umbrella[3]'</span>: <span class="s">'yes'</span>})</pre>
+<p><b>Learning.</b> <code>dbn.fit(sequences, pseudo_count=0)</code> takes a list of sequences, each a list of complete rows, and counts like <a href="#fit"><code>fit</code></a>. Each CPT pools its counts over the steps where it is used: initial CPTs from step 0, transition CPTs from every later step.</p>
+<p>Inference runs on the unrolled network, which is exact but grows with the number of steps. It is meant for sequences of tens to a few hundred steps, not long streams.</p>
+
+<h3 id="hmm">Hidden Markov models</h3>
+<p>A hidden Markov model is the simplest time series: a hidden state that evolves and a noisy observation of it. Build one from hmmlearn-style matrices, whose rows sum to 1:</p>
+<pre>dbn = DynamicBayesNet.hmm(
+    start=[0.6, 0.4],                          <span class="c"># P(Hidden at step 0)</span>
+    transition=[[0.7, 0.3], [0.4, 0.6]],       <span class="c"># transition[i][j] = P(j next | i now)</span>
+    emission=[[0.5, 0.4, 0.1], [0.1, 0.3, 0.6]],  <span class="c"># emission[i][k] = P(see k | i)</span>
+    hidden_states=[<span class="s">'rainy'</span>, <span class="s">'sunny'</span>], observed_states=[<span class="s">'walk'</span>, <span class="s">'shop'</span>, <span class="s">'clean'</span>],
+    hidden=<span class="s">'Weather'</span>, observed=<span class="s">'Activity'</span>,
+)
+dbn.most_likely(<span class="s">'Weather'</span>, [{<span class="s">'Activity'</span>: <span class="s">'walk'</span>}, {<span class="s">'Activity'</span>: <span class="s">'clean'</span>}])</pre>
+
 <h2 id="graph">Graph questions</h2>
 <p>Some questions depend only on the arrows, not the numbers:</p>
 <pre>graph = BayesNet({<span class="s">'Rain'</span>: [], <span class="s">'Sprinkler'</span>: [], <span class="s">'GrassWet'</span>: [<span class="s">'Rain'</span>, <span class="s">'Sprinkler'</span>]})
@@ -292,6 +336,12 @@ d.conclusions    <span class="c"># [(text, old, new), ...]</span>
   <tr><td><code>active_path(x, y, given=())</code></td><td>a list of variables, or <code>None</code></td></tr>
   <tr><td><code>diff(new, queries=None, threshold=0.01)</code></td><td>a <code>Diff</code></td></tr>
   <tr><td><code>variables</code>, <code>states</code>, <code>parents</code>, <code>values(v)</code></td><td>the network's parts</td></tr>
+  <tr><td><code>DynamicBayesNet(transition, initial=None)</code></td><td>a network over time</td></tr>
+  <tr><td><code>DynamicBayesNet.hmm(start, transition, emission, …)</code></td><td>a hidden Markov model</td></tr>
+  <tr><td><code>unroll(T)</code></td><td>a <code>BayesNet</code> over T steps</td></tr>
+  <tr><td><code>filter</code>, <code>smooth</code>, <code>forecast(target, observations[, steps])</code></td><td>a list of <code>Distribution</code>s, one per step</td></tr>
+  <tr><td><code>most_likely(target, observations)</code></td><td>a list of states</td></tr>
+  <tr><td><code>DynamicBayesNet.fit(sequences, pseudo_count=0)</code></td><td>the network, learned from complete sequences</td></tr>
 </table>
 
 <h2 id="limits">Limits and roadmap</h2>
@@ -301,11 +351,11 @@ d.conclusions    <span class="c"># [(text, old, new), ...]</span>
   <li>continuous variables;</li>
   <li>learning with missing values or hidden variables (EM), and learning the arrows themselves;</li>
   <li>several decisions in sequence (one decision at a time is supported);</li>
-  <li>time: dynamic networks and hidden Markov models;</li>
+  <li>long streams (time series are unrolled, so tens to hundreds of steps), and dependence further back than one step;</li>
   <li>counterfactuals ("would the grass be wet had it not rained?");</li>
   <li>uncertain probabilities, with a range on each answer.</li>
 </ul>
-<p>Time series, Markov models and EM are next on the roadmap. Follow progress <a href="https://github.com/yamaceay/bayes">on GitHub</a>.</p>
+<p>Learning with missing values (EM) is next on the roadmap. Follow progress <a href="https://github.com/yamaceay/bayes">on GitHub</a>.</p>
 </article>
 </div>
 

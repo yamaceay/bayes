@@ -25,6 +25,7 @@ BayesNet.read_bn(path), net.to_bn()            # §12: the plain-text format
 old.diff(new), bayesq diff old.bn new.bn       # §13: what changed between two versions
 net.decide(D, utility, evidence)               # §14: the best action
 net.value_of_information(D, utility, evidence) # §14: what to observe before deciding
+DynamicBayesNet(transition, initial).unroll(T) # §15: time series and hidden Markov models
 ```
 
 ## 1. Network
@@ -516,3 +517,76 @@ do(), a hand-worked treatment decision, ties, VOI against brute force and
 its properties: never negative, zero for a variable unconnected to the
 rest of the network, and for a variable that is a perfect copy of the only
 uncertain cause equal to the hand-computed value of knowing that cause).
+
+## 15. Time series
+
+A **dynamic Bayesian network** (Dean & Kanazawa 1989; Murphy 2002) repeats
+one time step. `DynamicBayesNet(transition, initial=None)`.
+
+**Transition.** `transition` is a network spec (§1) for one time step t. A
+parent written `X[t-1]` is variable X at the previous step; any other parent
+is in the same step. Only the previous step can be referred to (first
+order). Names must not contain `[` or `]`.
+
+**Initial step.** At t = 0 there is no previous step. `initial` gives specs
+for step 0, with same-step parents only. A variable with a `[t-1]` parent
+must have one (`ValueError` otherwise). For any other variable it is
+optional: without it, step 0 uses the transition spec.
+
+**States.** A variable's `states` may be given in either spec; if both give
+them they must be equal. They are then used for both.
+
+**Unrolling.** `dbn.unroll(T)` (T ≥ 1) is the `BayesNet` over the
+variables `X[t]` for t = 0..T-1, where step 0 uses the initial specs and
+every later step t uses the transition specs with `X[t-1]` renamed to
+`X[{t-1}]` and same-step parents `Y` renamed to `Y[{t}]`. Variables are in
+order of t, then definition order (initial-only specs are not allowed: every
+variable is in `transition`). All network checks (§1) apply; the
+constructor already unrolls two steps to report errors early. The unrolled
+network is an ordinary `BayesNet`: every query of §2-§14 works on it, e.g.
+`net.P("Rain[3]=yes | Umbrella[0]=yes")`.
+
+**Observations.** The methods below take `observations`, a list with one
+dict per step (`{variable: state}`; `{}` for a step with nothing seen;
+`None` values are ignored), so T = len(observations) ≥ 1. With
+`net = dbn.unroll(T)` and `e` all the observations as evidence on `net`:
+
+- `dbn.filter(target, observations)`: the list over t of
+  P(target[t] | observations up to and including step t). Without the later
+  steps it is what was known at the time.
+- `dbn.smooth(target, observations)`: the list over t of P(target[t] | e).
+- `dbn.most_likely(target, observations)`: the list over t of the states of
+  target[t] in the most likely joint sequence, `net.predict([target[0],
+  ..., target[T-1]], e)` (Viterbi when the other variables are observed).
+- `dbn.forecast(target, observations, steps)`: the list over k = 1..steps of
+  P(target[T-1+k] | e), computed in `dbn.unroll(T + steps)`.
+
+`target` is a variable name; results are `Distribution`s over the
+variable's own name (not `X[t]`), or its states for `most_likely`. Unknown
+variables, unknown states and observations of a target at the same step
+are `ValueError`s, as is impossible evidence (§2).
+
+**Learning.** `dbn.fit(sequences, pseudo_count=0)` learns every CPT from
+complete sequences (a list of lists of row dicts) and returns the
+DynamicBayesNet. Counting and smoothing are as in §8, with each CPT's counts
+pooled over the steps it is used at:
+
+- a variable's initial CPT from step 0 of every sequence,
+- its transition CPT from every step t ≥ 1,
+- a variable without an initial spec (same CPT at every step) from every
+  step t ≥ 0.
+
+States without `states` are the values found anywhere in the data, sorted.
+
+**Hidden Markov models.** `DynamicBayesNet.hmm(start, transition,
+emission, hidden_states=None, observed_states=None, hidden='Hidden',
+observed='Observed')` builds the DBN `Hidden[t-1] → Hidden → Observed`.
+`start[i]` = P(Hidden[0] = i), `transition[i][j]` = P(Hidden[t] = j |
+Hidden[t-1] = i) and `emission[i][k]` = P(Observed = k | Hidden = i): rows
+sum to 1, as in hmmlearn. States default to `0, 1, ...`.
+
+Tests: `test_dynamic.py` (unrolling against hand-built networks, the
+umbrella world of Russell & Norvig, filtering and smoothing against an
+independent forward-backward implementation, most_likely against
+brute-force enumeration of sequences, forecasts against matrix powers, fit
+against hand counts, hmm against the equivalent DBN, errors).

@@ -129,6 +129,30 @@ net.rank_observations('Rain', {'GrassWet': 'wet'})   # [(variable, bits), ...], 
 
 `examples/05_flaky_ci.py` puts these together: *is my CI flaky, or is my code broken?*
 
+## Time series
+
+Describe one time step; a parent written `Rain[t-1]` is the previous step. Step 0 needs its own spec for variables that look back:
+
+```python
+from bayesq import DynamicBayesNet
+
+dbn = DynamicBayesNet(
+    transition={'Rain':     {'states': ['no', 'yes'], 'parents': 'Rain[t-1]',
+                             'cpt': {'no': {'yes': 0.3}, 'yes': {'yes': 0.7}}},
+                'Umbrella': {'states': ['no', 'yes'], 'parents': 'Rain',
+                             'cpt': {'no': {'yes': 0.2}, 'yes': {'yes': 0.9}}}},
+    initial={'Rain': {'cpt': {'yes': 0.5}}},
+)
+days = [{'Umbrella': 'yes'}, {'Umbrella': 'yes'}, {}]   # what was seen each day
+
+dbn.filter('Rain', days)          # each day, given what was known that day
+dbn.smooth('Rain', days)          # each day, given everything
+dbn.most_likely('Rain', days)     # the most likely sequence (Viterbi)
+dbn.forecast('Rain', days, 3)     # the next three days
+```
+
+`dbn.unroll(T)` is an ordinary `BayesNet` over `Rain[0]`, ..., `Rain[T-1]`, so every other question works on time series too: `net.P("Rain[2]=yes | Umbrella[0]=yes")`, `do()`, `explain`, decisions. `dbn.fit(sequences)` learns the CPTs from complete sequences, and `DynamicBayesNet.hmm(start, transition, emission)` builds a hidden Markov model from hmmlearn-style matrices.
+
 ## What should I do?
 
 Give the decision (a variable whose states are the actions) and what the outcomes are worth. Utilities are a dict of parts that add up; a state left out is worth 0:
@@ -206,6 +230,8 @@ Seeing the effect connects its causes: if the grass is wet and it didn't rain, t
 | `active_path(x, y, given=())` | a shortest route that connects them, or `None` |
 | `diff(new, queries=None, threshold=0.01)` | what changed from this network to `new` |
 | `variables`, `states`, `parents`, `values(v)` | inspect the network |
+| `DynamicBayesNet(transition, initial=None)` | a network over time; `unroll(T)`, `filter`, `smooth`, `most_likely`, `forecast`, `fit` |
+| `DynamicBayesNet.hmm(start, transition, emission, ...)` | a hidden Markov model |
 
 A `Distribution` also has pgmpy's `DiscreteFactor` attributes (`variables`, `cardinality`, `values`, `state_names`, `get_value`) and prints the same table.
 
