@@ -156,26 +156,67 @@ def test_run(sprinkler):
     assert out.startswith('Traceback') and 'ZeroDivisionError' in out and 'playground.py' not in out
 
 
-# Claims made in the text of site/use-cases.html
+# Every answer stated on site/use-cases.html
 
-def test_use_case_claims():
-    med = model('medical_test')
-    assert med.P('Disease=yes | Test=positive') < 0.1           # "fewer than one in ten"
-    assert med.P('Disease=yes | Test=positive, SecondTest=positive') > 0.4   # "changes the picture a lot"
-    top = med.sensitivity('Disease=yes | Test=positive')[0][0]
-    assert top.startswith('P(Disease=')                           # "most sensitive to the base rate"
+def test_use_case_ci():
+    net, seen = model('flaky_ci'), {'TestFailed': 'yes'}
+    assert round(4 * net.P('CodeBroken=yes | TestFailed=yes')) == 3                # "about 3 times in 4"
+    checks = ['PassesOnRetry', 'FailsLocally', 'OtherJobsFailing', 'FlakedBefore', 'DiffTouchesCode']
+    ranked = net.rank_observations('CodeBroken', seen, candidates=checks)
+    assert [v for v, _ in ranked[:2]] == ['FailsLocally', 'PassesOnRetry']          # "run locally; retrying is almost as good"
+    assert ranked[1][1] > 0.9 * ranked[0][1] > ranked[2][1]
+    seen = {**seen, 'PassesOnRetry': 'yes', 'FlakedBefore': 'yes'}
+    assert net.predict(['CodeBroken', 'FlakyTest', 'RunnerUnhealthy'], seen) == \
+        {'CodeBroken': 'no', 'FlakyTest': 'yes', 'RunnerUnhealthy': 'no'}          # "a flaky test, not your code"
+    contributions = net.explain('FlakyTest=yes', seen).contributions
+    assert max(contributions, key=contributions.get) == 'FlakedBefore'              # "mostly that it has flaked before"
+    assert contributions['FlakedBefore'] > sum(v for k, v in contributions.items() if k != 'FlakedBefore')
 
-    kid = model('kidney_stones')
-    assert round(100 * kid.P('Recovered=yes | Treatment=B')) == 83
-    assert round(100 * kid.P('Recovered=yes | Treatment=A')) == 78
-    for size in ('small', 'large'):                               # "A was better for small and large"
-        assert kid.P(f'Recovered=yes | Treatment=A, Size={size}') > kid.P(f'Recovered=yes | Treatment=B, Size={size}')
 
-    monty = model('monty_hall')
-    assert monty.d_separated('Prize', 'Pick')
-    assert monty.active_path('Prize', 'Pick', given='Opens') == ['Prize', 'Opens', 'Pick']
-    d = monty.P('Prize | Pick=A, Opens=B')
-    assert d['C'] == pytest.approx(2 * d['A'])                    # "twice as likely"
+def test_use_case_medical():
+    net = model('medical_test')
+    assert net.P('Disease=yes | Test=positive') < 0.1                               # "fewer than 1 in 10"
+    assert net.P('Disease=yes | Test=positive, SecondTest=positive') == pytest.approx(0.5, abs=0.01)   # "a coin flip"
+    assert net.sensitivity('Disease=yes | Test=positive')[0][0].startswith('P(Disease=')               # "how rare it is"
+
+
+def test_use_case_simpson():
+    net = model('kidney_stones')
+    assert round(100 * net.P('Recovered=yes | Treatment=B')) == 83
+    assert round(100 * net.P('Recovered=yes | Treatment=A')) == 78
+    assert net.P('Recovered=yes | do(Treatment=A)') > net.P('Recovered=yes | do(Treatment=B)')
+    assert round(4 * net.P('Size=large | Treatment=A')) == 3                        # "3 in 4 A patients"
+    assert round(4 * net.P('Size=large | Treatment=B')) == 1                        # "1 in 4 B patients"
+
+
+def test_use_case_monty_hall():
+    net = model('monty_hall')
+    d = net.P('Prize | Pick=A, Opens=B')
+    assert d['C'] == pytest.approx(2 / 3) and d['A'] == pytest.approx(1 / 3)        # "C wins 2 times in 3"
+    assert net.d_separated('Prize', 'Pick')
+    assert net.active_path('Prize', 'Pick', given='Opens') == ['Prize', 'Opens', 'Pick']
+
+
+def test_use_case_clinic():
+    net, seen = model('asia'), {'dysp': 'yes'}
+    probs = {v: net.P(f'{v}=yes | dysp=yes') for v in ['bronc', 'lung', 'tub']}
+    assert max(probs, key=probs.get) == 'bronc' and probs['bronc'] > 0.5            # "bronchitis"
+    assert round(10 * probs['lung']) == 1                                           # "about 1 in 10"
+    ranked = net.rank_observations('lung', seen, candidates=['xray', 'smoke'])
+    assert ranked[0][0] == 'xray' and ranked[0][1] > 5 * ranked[1][1]               # "the X-ray tells far more"
+    top = [name for name, _ in net.sensitivity('lung=yes | dysp=yes')[:3]]
+    assert {'P(lung=yes | smoke=yes)', 'P(lung=yes | smoke=no)'} <= set(top)        # "lung-cancer risk of (non-)smokers"
+
+
+def test_use_case_weather():
+    from bayesq import DynamicBayesNet
+    dbn = DynamicBayesNet(
+        transition={'Rain': {'states': ['no', 'yes'], 'parents': 'Rain[t-1]', 'cpt': {'no': {'yes': 0.3}, 'yes': {'yes': 0.7}}},
+                    'Umbrella': {'states': ['no', 'yes'], 'parents': 'Rain', 'cpt': {'no': {'yes': 0.2}, 'yes': {'yes': 0.9}}}},
+        initial={'Rain': {'cpt': {'yes': 0.5}}})
+    days = [{'Umbrella': 'yes'}, {'Umbrella': 'yes'}]
+    assert round(100 * dbn.filter('Rain', days)[-1]['yes']) == 88                   # "very likely: 88%"
+    assert round(100 * dbn.forecast('Rain', days, 1)[0]['yes']) == 65               # "probably: 65%"
 
 
 def test_alarm_has_37_variables():

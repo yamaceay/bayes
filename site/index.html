@@ -24,7 +24,7 @@
   <section class="hero">
     <div>
       <h1>Bayesian networks you can read, query and explain.</h1>
-      <p class="lead">Write <code>P(Rain | GrassWet=wet)</code> the way you would on paper. Ask what an intervention would do. See which evidence moved a belief, what to check next and which numbers matter.</p>
+      <p class="lead">Describe how things affect each other. Then ask: How likely is it? Why? What should I check next? What should I do?</p>
       <div class="buttons">
         <a class="button primary" href="playground.html">Try it in your browser</a>
         <a class="button" href="docs.html">Read the docs</a>
@@ -46,75 +46,75 @@ net.sensitivity(<span class="s">"Rain=yes | GrassWet=wet"</span>)</pre>
 
   <section class="band">
     <h2>Everything a small model needs</h2>
-    <p class="section-lead">From the first sketch of a model to a reviewed change in CI. Each feature has a precise definition in the spec and is tested against independent references.</p>
+    <p class="section-lead">Each feature answers one plain question.</p>
     <div class="grid">
       <div class="card">
         <span class="tag">Write</span>
         <h3>Readable models</h3>
-        <p>Named states and CPTs written by name, in Python or in a plain-text <code>.bn</code> file. Mistakes are reported with their line number.</p>
+        <p>Write the model with names, in Python or a text file. Mistakes point to the line.</p>
 <pre>Rain: no, yes
 P(Rain=yes) = 0.2
 P(Wet=wet | Rain=yes) = 0.9</pre>
       </div>
       <div class="card">
         <span class="tag">Ask</span>
-        <h3>Questions as you write them</h3>
-        <p>Any conditional or joint probability, the most likely explanation, or one answer per row of a DataFrame.</p>
+        <h3>How likely is it?</h3>
+        <p>Ask any probability the way you write it on paper.</p>
 <pre>net.P(<span class="s">"Rain | GrassWet=wet"</span>)
 net.predict(<span class="s">'Rain'</span>, test_rows)</pre>
       </div>
       <div class="card">
         <span class="tag">Cause</span>
         <h3>Seeing versus doing</h3>
-        <p><code>do(X=x)</code> sets a variable from outside, cutting its causes. Watch observing and intervening give opposite answers in Simpson's paradox.</p>
+        <p>"Patients who got A did well" is not "giving A works". <code>do()</code> asks the second.</p>
 <pre>net.P(<span class="s">"Recovered=yes | do(Treatment=A)"</span>)</pre>
       </div>
       <div class="card">
         <span class="tag">Explain</span>
         <h3>Why did the belief change?</h3>
-        <p>The change is split among the evidence with Shapley values in bits of log-odds. They add up exactly, and they show explaining away.</p>
+        <p>Shows how much each clue moved the answer.</p>
 <pre>net.explain(<span class="s">'Rain=yes'</span>, evidence)</pre>
       </div>
       <div class="card">
         <span class="tag">Diagnose</span>
         <h3>What should I check next?</h3>
-        <p>Ranks the variables you haven't observed by the information each one would give about your question. Any network becomes an adaptive questionnaire.</p>
+        <p>Ranks the clues you haven't checked by how much each would tell you.</p>
 <pre>net.rank_observations(<span class="s">'CodeBroken'</span>, seen)</pre>
       </div>
       <div class="card">
         <span class="tag">Trust</span>
         <h3>Which numbers matter?</h3>
-        <p>Sensitivity analysis ranks the CPT entries an answer depends on most, so you know which estimates deserve more care.</p>
+        <p>Shows which of your numbers the answer depends on most, so you know which to double-check.</p>
 <pre>net.sensitivity(<span class="s">"Fire=yes | Smoke=yes"</span>)</pre>
       </div>
       <div class="card">
         <span class="tag">Decide</span>
         <h3>What should I do?</h3>
-        <p>Give what the outcomes are worth and get the action with the highest expected utility, plus what is worth finding out before you decide.</p>
+        <p>Say what outcomes are worth. Get the best action, and whether a test is worth doing first.</p>
 <pre>net.decide(<span class="s">'Treat'</span>, utility, evidence)</pre>
       </div>
       <div class="card">
         <span class="tag">Time</span>
         <h3>Time series</h3>
-        <p>Describe one step and let it repeat: filtering, smoothing, the most likely sequence and forecasts. Hidden Markov models in one line.</p>
+        <p>Follow something you can't see, day by day, from what you can.</p>
 <pre>dbn.filter(<span class="s">'Rain'</span>, days)</pre>
       </div>
       <div class="card">
         <span class="tag">Learn</span>
         <h3>Numbers from data</h3>
-        <p>Give the arrows and let data fill in the probabilities, with optional smoothing. Or load one of the classic networks in BIF.</p>
+        <p>Draw the arrows. Your data fills in the numbers.</p>
 <pre>BayesNet({<span class="s">'Rain'</span>: [], <span class="s">'Wet'</span>: <span class="s">'Rain'</span>}).fit(rows)</pre>
       </div>
       <div class="card">
         <span class="tag">Review</span>
         <h3>What changed?</h3>
-        <p><code>bayesq diff</code> lists edited CPT entries and the conclusions that moved. It exits non-zero when one did, so CI can catch it.</p>
+        <p>Lists the numbers an edit changed and the conclusions that moved. CI can fail on it.</p>
 <pre>bayesq diff old.bn new.bn</pre>
       </div>
       <div class="card">
         <span class="tag">Structure</span>
         <h3>How are they connected?</h3>
-        <p>d-separation answers whether the graph alone makes two variables independent. When it doesn't, <code>active_path</code> shows the route the information takes.</p>
+        <p>Says whether two things are linked, and through what.</p>
 <pre>net.active_path(<span class="s">'Rain'</span>, <span class="s">'Sprinkler'</span>, given=<span class="s">'Wet'</span>)</pre>
       </div>
     </div>
@@ -123,12 +123,13 @@ net.predict(<span class="s">'Rain'</span>, test_rows)</pre>
   <section class="band">
     <h2>Where it helps</h2>
     <div class="grid">
-      <a class="card" href="use-cases.html#ci"><span class="tag">Developers</span><h3>Is my CI flaky, or is my code broken?</h3><p>Diagnose a red build from its clues, and learn which check to run next.</p></a>
-      <a class="card" href="use-cases.html#medical"><span class="tag">Everyone</span><h3>The base-rate trap</h3><p>Why a positive result from a good test can still mean you are probably fine.</p></a>
-      <a class="card" href="use-cases.html#simpson"><span class="tag">Analysts</span><h3>Simpson's paradox</h3><p>When the treatment that looks worse in the data is the better choice.</p></a>
-      <a class="card" href="use-cases.html#monty"><span class="tag">Teaching</span><h3>Monty Hall</h3><p>The puzzle that fools experts, as three nodes you can click through.</p></a>
-      <a class="card" href="use-cases.html#clinic"><span class="tag">Experts</span><h3>A chest clinic</h3><p>A classic diagnostic network: symptoms, risk factors and what to test.</p></a>
-      <a class="card" href="use-cases.html#review"><span class="tag">Teams</span><h3>Models under review</h3><p>Belief tests and <code>bayesq diff</code> keep a shared model honest as it changes.</p></a>
+      <a class="card" href="use-cases.html#ci"><span class="tag">Developers</span><h3>My build is red. Is it my code?</h3></a>
+      <a class="card" href="use-cases.html#medical"><span class="tag">Everyone</span><h3>I tested positive. Am I sick?</h3></a>
+      <a class="card" href="use-cases.html#simpson"><span class="tag">Analysts</span><h3>Which treatment should we give?</h3></a>
+      <a class="card" href="use-cases.html#monty"><span class="tag">Puzzles</span><h3>Should I switch doors?</h3></a>
+      <a class="card" href="use-cases.html#clinic"><span class="tag">Doctors</span><h3>Short of breath. Which test first?</h3></a>
+      <a class="card" href="use-cases.html#weather"><span class="tag">Time series</span><h3>Is it raining? I can only see umbrellas.</h3></a>
+      <a class="card" href="use-cases.html#review"><span class="tag">Teams</span><h3>Someone edited the model. What changed?</h3></a>
     </div>
   </section>
 
