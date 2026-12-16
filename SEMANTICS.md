@@ -271,7 +271,8 @@ maximum likelihood; α = 1 is the K2 prior; any α is a symmetric Dirichlet
 prior. A parent combination with N(u) + k·α = 0 (never seen, α = 0) gets the
 uniform distribution 1/k, as in pgmpy, with a `UserWarning` naming each
 such variable and how many of its parent combinations were never seen (its
-first such combination as an example). With α > 0 the prior decides those
+first such combination as an example), or, for a variable without parents
+that was intervened in every row (below), saying it has no rows to count. With α > 0 the prior decides those
 columns, so there is no warning. Under EM (below) the check is on the final
 expected counts.
 
@@ -313,10 +314,30 @@ permutation fits equally well.
 `net.log_likelihood(rows)` is Σ_rows ln P(the row's observed values), in
 nats; `-inf` if a row is impossible. Rows with nothing observed add 0.
 
+**Experiments.** `fit(rows, ..., intervened=None)` and
+`log_likelihood(rows, intervened=None)` accept rows from experiments, where
+some variables were set from outside instead of arising from their causes
+(Cooper & Yoo 1999). `intervened` is a list of variable names that applies
+to every row, or a list with one list of names per row (`[]` for an
+observational row; its length must equal the number of rows). In a row where
+X is intervened:
+
+- X's own CPT gets nothing from that row: N(x, u) counts, expected or not,
+  skip it. Every other CPT counts the row as usual, X included as a parent.
+- Under EM, the row's expected counts and its likelihood are computed under
+  do(X = its value): P(· | the row's other observed values, do(X=x)).
+- X must have a value in that row, and must not be hidden (`ValueError`).
+
+`fit` records the distinct sets of intervened variables, in order of first
+appearance, as `net.experiments` (a list of lists in definition order; `[]`
+without experiments), for §16.
+
 Tests: `test_fit.py` (hand counts, pgmpy `MaximumLikelihoodEstimator` for
 α = 0 and `BayesianEstimator` with K2 and Dirichlet priors for α > 0);
 `test_em.py` (every iteration against an independent EM written with the
-brute-force joint, log-likelihood against brute force, never decreasing,
+brute-force joint, with and without experiments, log-likelihood against
+brute force, never decreasing, hand counts with experiments, recovering a
+causal effect through a hidden confounder from experimental rows,
 a hand-worked iteration and fixed point, recovering known parameters with a
 hidden variable up to relabelling, the start, stopping and errors).
 
@@ -696,6 +717,13 @@ B with only hidden variables inside them. Then:
   identifiable exactly when P(y, z | do(x)) is. The d-separation is checked
   in the full graph, hidden variables included.
 
+**Experiments.** `identifiable(query, hidden=None, experiments=None)`:
+`experiments` is a list of sets of variables intervened on together in the
+data, by default `net.experiments`. A question whose `do()` variables are
+exactly one of those sets is identifiable: those rows measure it directly.
+(This is sound but not complete: experiments can also help through the ID
+algorithm in other ways, see Bareinboim & Pearl 2012, which is not done.)
+
 **Warning.** When a network has `hidden` variables, `P`, `predict` and
 `predict_proba` with `do` give a `UserWarning` if the question is not
 identifiable: the number shown depends on the guessed CPTs of the hidden
@@ -707,4 +735,5 @@ IDC formula, written independently in the test, on the observed
 distribution alone and comparing with the truncated factorisation in the full
 network; the two implementations agree on which questions fail; textbook
 cases: back-door, front-door, the bow, Napkin, instrument, and the
-conditional cases; the warning; errors).
+conditional cases; the warning; errors; experiments making the bow
+identifiable).

@@ -16,15 +16,18 @@ def sample(rng, specs, n):
     return [dict(zip(names, map(int, np.unravel_index(i, joint.shape)))) for i in picks]
 
 
-def em_by_brute_force(specs, rows, iterations, alpha=0.0):
-    """EM with the E-step done on the full brute-force joint."""
+def em_by_brute_force(specs, rows, iterations, alpha=0.0, intervened=None):
+    """EM with the E-step done on the full brute-force joint. `intervened`
+    gives each row's set variables: that row is computed under do(their
+    values) and adds nothing to their own CPTs."""
+    intervened = intervened or [[] for _ in rows]
     specs = {v: {**s, 'values': np.asarray(s['values'], dtype=float)} for v, s in specs.items()}
     for _ in range(iterations):
-        joint, names = brute_joint(specs)
-        axis = {n: i for i, n in enumerate(names)}
-        counts = {v: np.zeros(joint.shape) for v in specs}
-        posterior_sum = np.zeros(joint.shape)
-        for row in rows:
+        sums = None
+        for row, setv in zip(rows, intervened):
+            joint, names = brute_joint(specs, do={v: row[v] for v in setv})
+            axis = {n: i for i, n in enumerate(names)}
+            sums = sums or {v: np.zeros(joint.shape) for v in specs}
             mask = np.ones(joint.shape, dtype=bool)
             for v, x in row.items():
                 if x is None:
@@ -33,12 +36,15 @@ def em_by_brute_force(specs, rows, iterations, alpha=0.0):
                 index[axis[v]] = np.arange(joint.shape[axis[v]]) != x
                 mask[tuple(index)] = False
             post = np.where(mask, joint, 0.0)
-            posterior_sum += post / post.sum()
+            post = post / post.sum()
+            for v in specs:
+                if v not in setv:
+                    sums[v] += post
         new = {}
         for v, s in specs.items():
             family = [v, *s['parents']]
             other = tuple(axis[n] for n in names if n not in family)
-            c = posterior_sum.sum(axis=other)
+            c = sums[v].sum(axis=other)
             kept = [n for n in names if n in family]
             c = np.transpose(c, [kept.index(f) for f in family]).reshape(len(s['values']), -1)
             k = c.shape[0]
@@ -50,10 +56,11 @@ def em_by_brute_force(specs, rows, iterations, alpha=0.0):
     return specs
 
 
-def brute_log_likelihood(specs, rows):
-    joint, names = brute_joint(specs)
+def brute_log_likelihood(specs, rows, intervened=None):
+    intervened = intervened or [[] for _ in rows]
     total = 0.0
-    for row in rows:
+    for row, setv in zip(rows, intervened):
+        joint, names = brute_joint(specs, do={v: row[v] for v in setv})
         index = tuple(row[n] if row.get(n) is not None else slice(None) for n in names)
         total += math.log(joint[index].sum())
     return total
@@ -221,3 +228,104 @@ def test_no_warning_when_converged():
     with warnings.catch_warnings():
         warnings.simplefilter('error')
         BayesNet({'X': {'states': ['no', 'yes'], 'cpt': {'yes': 0.2}}}).fit(rows)
+
+
+# Experiments
+
+@pytest.mark.parametrize('seed', range(30))
+def test_em_with_experiments_matches_brute_force(seed):
+    rng = np.random.default_rng(98000 + seed)
+    specs, names, cards = random_specs(rng, n_min=2, n_max=4, zero_prob=0.0)
+    specs = with_states(specs)
+    hidden = [str(rng.choice(names))] if rng.random() < 0.4 else []
+    rows = hide(rng, sample(rng, specs, 25), names, p_missing=0.25, hidden=hidden)
+    observed = [v for v in names if v not in hidden]
+    intervened = []
+    for row in rows:
+        setv = [v for v in observed if row[v] is not None and rng.random() < 0.3]
+        intervened.append(setv)
+    start = {v: {**s, 'values': rng.dirichlet(np.ones(len(s['values'])), size=np.shape(s['values'])[1]).T.tolist()}
+             for v, s in specs.items()}
+    iterations = int(rng.integers(1, 4))
+    net = fit_quietly(BayesNet(start), rows, max_iter=iterations, tol=0, intervened=intervened)
+    expected = em_by_brute_force(start, rows, iterations, intervened=intervened)
+    for v in specs:
+        np.testing.assert_allclose(net.values(v), expected[v]['values'], atol=1e-10, err_msg=v)
+    assert BayesNet(start).log_likelihood(rows, intervened=intervened) == \
+        pytest.approx(brute_log_likelihood(start, rows, intervened))
+
+
+def test_experiment_counts_by_hand():
+    # A -> B. Rows 1-2 observe A; rows 3-4 set A (an experiment) and are skipped for A's CPT.
+    rows = [{'A': 'x', 'B': 'u'}, {'A': 'x', 'B': 'v'}, {'A': 'y', 'B': 'v'}, {'A': 'y', 'B': 'v'}]
+    net = BayesNet({'A': [], 'B': 'A'}).fit(rows, intervened=[[], [], ['A'], ['A']])
+    assert net.P('A=x') == pytest.approx(1.0)                  # only the observational rows: x, x
+    assert net.P('B=v | do(A=y)') == pytest.approx(1.0)        # B counts every row (A=y was only ever set)
+    assert net.P('B=u | A=x') == pytest.approx(0.5)
+    assert net.experiments == [['A']]
+    with pytest.warns(UserWarning, match="'A' has no rows"):
+        same = BayesNet({'A': [], 'B': 'A'}).fit(rows[2:], intervened=['A'])   # one list for every row
+    assert same.P('B=v | A=y') == pytest.approx(1.0) and same.experiments == [['A']]
+    with pytest.warns(UserWarning, match="'A' has no rows"):   # set in every row: nothing to count
+        BayesNet({'A': [], 'B': 'A'}).fit(rows[2:], intervened=['A'])
+    assert BayesNet({'A': [], 'B': 'A'}).fit(rows).experiments == []
+
+
+def test_experiments_are_recorded_in_order():
+    # Defined Zeta, Mid, Alpha, Kappa: each set is listed in that order, not alphabetically.
+    rows = [{'Zeta': 0, 'Mid': 0, 'Alpha': 0, 'Kappa': 0}] * 5
+    net = BayesNet({'Zeta': {'states': [0, 1]}, 'Mid': {'states': [0, 1], 'parents': 'Zeta'},
+                    'Alpha': {'states': [0, 1], 'parents': 'Mid'}, 'Kappa': {'states': [0, 1], 'parents': 'Alpha'}})
+    fit_quietly(net, rows, pseudo_count=1, intervened=[
+        ['Alpha', 'Zeta', 'Kappa'], [], ['Kappa', 'Mid'], ['Zeta', 'Kappa', 'Alpha'], ['Mid']])
+    assert net.experiments == [['Zeta', 'Alpha', 'Kappa'], ['Mid', 'Kappa'], ['Mid']]
+
+
+def bow(rng, n_obs, n_exp):
+    truth = {'U': {'states': [0, 1], 'cpt': [0.5, 0.5]},
+             'X': {'states': [0, 1], 'parents': 'U', 'values': [[0.85, 0.2], [0.15, 0.8]]},
+             'Y': {'states': [0, 1], 'parents': ['U', 'X'], 'values': [[0.9, 0.6, 0.5, 0.1], [0.1, 0.4, 0.5, 0.9]]}}
+    net = BayesNet(truth)
+    rows, intervened = [], []
+    for i in range(n_obs + n_exp):
+        u = int(rng.random() < 0.5)
+        x = int(rng.random() < 0.5) if i >= n_obs else int(rng.random() < net.P(f'X=1 | U={u}'))
+        y = int(rng.random() < net.P(f'Y=1 | U={u}, X={x}'))
+        rows.append({'X': x, 'Y': y})
+        intervened.append(['X'] if i >= n_obs else [])
+    return net, rows, intervened
+
+
+def test_experiments_recover_a_confounded_effect():
+    net, rows, intervened = bow(np.random.default_rng(21), 4000, 4000)
+    truth = net.P('Y=1 | do(X=1)') - net.P('Y=1 | do(X=0)')
+    observed = net.P('Y=1 | X=1') - net.P('Y=1 | X=0')
+    assert abs(observed - truth) > 0.15                       # seeing is far from doing here
+    model = BayesNet({'U': {'states': [0, 1]}, 'X': 'U', 'Y': ['U', 'X']})
+    fit_quietly(model, rows, intervened=intervened, seed=1)
+    assert model.hidden == ['U'] and model.experiments == [['X']]
+    assert model.identifiable('Y | do(X)') is True            # the experiment measures it
+    assert model.identifiable('Y | do(X)', experiments=[]) is False
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        estimate = model.P('Y=1 | do(X=1)') - model.P('Y=1 | do(X=0)')
+    assert estimate == pytest.approx(truth, abs=0.04)
+    only_observed = fit_quietly(BayesNet({'U': {'states': [0, 1]}, 'X': 'U', 'Y': ['U', 'X']}), rows[:4000])
+    with pytest.warns(UserWarning, match='not identifiable'):
+        only_observed.P('Y=1 | do(X=1)')
+
+
+@pytest.mark.parametrize('intervened, match', [
+    (['U'], 'hidden'),
+    (['Q'], 'unknown'),
+    ([['X'], []], 'one list per row'),
+    ([['X']] * 3, None),
+])
+def test_experiment_errors(intervened, match):
+    rows = [{'X': 0, 'Y': 1}, {'X': None, 'Y': 0}, {'X': 1, 'Y': 1}]
+    model = BayesNet({'U': {'states': [0, 1]}, 'X': {'states': [0, 1], 'parents': 'U'},
+                      'Y': {'states': [0, 1], 'parents': ['U', 'X']}})
+    if match is None:
+        match = 'row 1'                                       # X is set but has no value in row 1
+    with pytest.raises(ValueError, match=match):
+        model.fit(rows, intervened=intervened)

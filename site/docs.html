@@ -163,6 +163,10 @@ net.log_likelihood(rows)     <span class="c"># how well it explains the data, to
   <li>The names of a hidden variable's states are arbitrary. Which one ends up as <code>'a'</code> depends on the start.</li>
   <li>It stops when no number changes by more than <code>tol</code>, and warns if <code>max_iter</code> runs out first.</li>
 </ul>
+<p><b>Experiments.</b> In an A/B test you <i>set</i> the treatment rather than watch it happen. Say so, and those rows won't teach the network how the treatment is usually chosen:</p>
+<pre>net.fit(trial_rows, intervened=[<span class="s">'Treatment'</span>])             <span class="c"># every row is an experiment</span>
+net.fit(rows, intervened=[[], [], [<span class="s">'Treatment'</span>], ...])      <span class="c"># or say it row by row</span></pre>
+<p>An intervened variable's own table skips those rows; everything else learns from them as usual, and gaps are filled in as if under <code>do()</code>. Experiments can answer questions that observations can't: with a hidden common cause of treatment and outcome, the effect of the treatment is not identifiable from observations, but rows where it was set measure it directly. <code>net.experiments</code> lists what was intervened on, and <a href="#do"><code>identifiable</code></a> takes it into account.</p>
 <p><code>fit</code> returns the network, so you can chain a query onto it.</p>
 
 <h2 id="asking">Asking questions</h2>
@@ -347,7 +351,7 @@ d.conclusions    <span class="c"># [(text, old, new), ...]</span>
   <tr><td><code>BayesNet.read_bn(path)</code>, <code>parse_bn(text)</code></td><td>a network from <code>.bn</code> text</td></tr>
   <tr><td><code>BayesNet.read_bif(path)</code>, <code>parse_bif(text)</code></td><td>a network from BIF</td></tr>
   <tr><td><code>to_bn()</code></td><td><code>.bn</code> text</td></tr>
-  <tr><td><code>fit(data, pseudo_count=0, max_iter=200, tol=1e-6, seed=0)</code></td><td>the network, with CPTs learned from data; gaps and hidden variables by EM</td></tr>
+  <tr><td><code>fit(data, pseudo_count=0, max_iter=200, tol=1e-6, seed=0, intervened=None)</code></td><td>the network, with CPTs learned from data; gaps and hidden variables by EM; rows from experiments</td></tr>
   <tr><td><code>log_likelihood(data)</code></td><td>how well the network explains the data, in nats</td></tr>
   <tr><td><code>P(text)</code></td><td>a float or a <code>Distribution</code></td></tr>
   <tr><td><code>predict(target, evidence=None, do=None)</code></td><td>the most likely state; a dict for several targets; a list for a batch</td></tr>

@@ -45,6 +45,7 @@ class BayesNet:
                     raise ValueError(f"{v!r} depends on {p!r}, which is not defined")
         _require_acyclic(list(specs), [(p, v) for v, ps in self._parents.items() for p in ps])
         self._hidden: List[str] = []
+        self._experiments: List[List[str]] = []
         self._children: Dict[str, List[str]] = {v: [] for v in specs}
         for v, parents in self._parents.items():
             for p in parents:
@@ -119,6 +120,11 @@ class BayesNet:
         return {v: list(p) for v, p in self._parents.items()}
 
     @property
+    def experiments(self) -> List[List[str]]:
+        """The distinct sets of variables the last fit() saw intervened on together (SEMANTICS.md §8)."""
+        return [list(e) for e in self._experiments]
+
+    @property
     def hidden(self) -> List[str]:
         """The variables the last fit() found missing from every row (SEMANTICS.md §8, §16)."""
         return list(self._hidden)
@@ -135,10 +141,11 @@ class BayesNet:
     # Learning
 
     def fit(self, data: Any, pseudo_count: float = 0, max_iter: int = 200, tol: float = 1e-6,
-            seed: int = 0) -> BayesNet:
+            seed: int = 0, intervened: Any = None) -> BayesNet:
         """Learn every CPT from data (a list of dicts or a DataFrame) and
         return the network. Missing values (None, NaN, absent) and hidden
-        variables are handled by EM. SEMANTICS.md §8."""
+        variables are handled by EM; `intervened` marks variables set by an
+        experiment, in every row or row by row. SEMANTICS.md §8."""
         if not (isinstance(pseudo_count, (int, float)) and pseudo_count >= 0):
             raise ValueError(f"pseudo_count must be a number >= 0; got {pseudo_count!r}")
         if isinstance(max_iter, bool) or not isinstance(max_iter, (int, np.integer)) or max_iter < 1:
@@ -148,6 +155,7 @@ class BayesNet:
         rows = _rows(data)
         if not rows:
             raise ValueError("fit() got no rows")
+        setting = self._intervened_rows(intervened, len(rows))
         columns: Dict[str, List[State | None]] = {}
         for v in self._parents:
             column: List[State | None] = []
@@ -178,6 +186,13 @@ class BayesNet:
                 if value is not None and _state_index(declared, value) is None:
                     raise ValueError(f"row {i}: {_not_a_state(v, value, declared)}")
             states[v] = declared
+        hidden = [v for v in self._parents if all(x is None for x in columns[v])]
+        for r, setv in enumerate(setting):
+            for v in setv:
+                if v in hidden:
+                    raise ValueError(f"{v!r} is hidden (never observed), so it can't be intervened on")
+                if columns[v][r] is None:
+                    raise ValueError(f"row {r}: {v!r} is intervened on but has no value")
         index = {v: {x: k for k, x in enumerate(states[v])} for v in self._parents}
         coded = [tuple(None if columns[v][r] is None else index[v][columns[v][r]] for v in self._parents)
                  for r in range(len(rows))]
@@ -194,33 +209,65 @@ class BayesNet:
                 totals = c.sum(axis=0) + k * pseudo_count
                 with np.errstate(invalid="ignore", divide="ignore"):
                     out[v] = np.where(totals > 0, (c + pseudo_count) / totals, 1.0 / k)
-                if self._parents[v] and (totals == 0).any():
+                if (totals == 0).any():
                     unseen[v] = totals == 0
             return out
 
         if all(x is not None for key in coded for x in key):   # complete data: plain counting
             counts = {v: np.zeros(shapes[v]) for v in variables}
-            for key in coded:
+            for key, setv in zip(coded, setting):
                 row = dict(zip(variables, key))
                 for v in variables:
-                    counts[v][tuple(row[u] for u in [v, *self._parents[v]])] += 1
+                    if v not in setv:   # an intervened variable's own CPT skips the row
+                        counts[v][tuple(row[u] for u in [v, *self._parents[v]])] += 1
             tables = m_step(counts)
         else:
-            tables = self._em(variables, states, shapes, coded, m_step, max_iter, tol, seed)
+            tables = self._em(variables, states, shapes, coded, setting, m_step, max_iter, tol, seed)
 
         for v, mask in unseen.items():   # the last M-step's columns with nothing to go on
             parents = self._parents[v]
+            if not parents:
+                warnings.warn(f"{v!r} has no rows to count (it is intervened on in every row), so it gets the "
+                              "uniform distribution", UserWarning, stacklevel=2)
+                continue
             first = next(zip(*np.nonzero(mask)))
             example = ", ".join(f"{u}={states[u][i]}" for u, i in zip(parents, first))
             warnings.warn(f"{v!r}: {int(mask.sum())} of {mask.size} parent combinations never appear in the data "
                           f"(e.g. {example}), so they get the uniform distribution; pass pseudo_count > 0 or "
                           "more data", UserWarning, stacklevel=2)
         self._states = states
-        self._hidden = [v for v in variables if all(x is None for x in columns[v])]
+        self._hidden = hidden
+        position = {v: i for i, v in enumerate(variables)}
+        self._experiments = []
+        for setv in setting:
+            group = sorted(setv, key=position.__getitem__)
+            if group and group not in self._experiments:
+                self._experiments.append(group)
         self._cpts = {v: _cpt(v, tables[v].reshape(shapes[v][0], -1), self._parents[v], states) for v in variables}
         return self
 
-    def _em(self, variables, states, shapes, coded, m_step, max_iter, tol, seed) -> Dict[str, np.ndarray]:
+    def _intervened_rows(self, intervened: Any, n: int) -> List[frozenset]:
+        """`intervened` as one set of variable names per row (SEMANTICS.md §8)."""
+        if intervened is None:
+            return [frozenset()] * n
+        if isinstance(intervened, str) or not isinstance(intervened, Sequence):
+            raise ValueError("intervened must be a list of variable names, or one such list per row; "
+                             f"got {intervened!r}")
+        if all(isinstance(x, str) for x in intervened):
+            rows = [list(intervened)] * n
+        elif all(isinstance(x, (list, tuple, set, frozenset)) for x in intervened):
+            if len(intervened) != n:
+                raise ValueError(f"intervened needs one list per row: {len(intervened)} lists for {n} rows")
+            rows = [list(x) for x in intervened]
+        else:
+            raise ValueError("intervened must be a list of variable names, or one list per row, not a mix")
+        for names in rows:
+            for name in names:
+                self._require_variable(name)
+        return [frozenset(names) for names in rows]
+
+    def _em(self, variables, states, shapes, coded, setting, m_step, max_iter, tol,
+            seed) -> Dict[str, np.ndarray]:
         """Expectation-maximisation from the start of SEMANTICS.md §8."""
         rng = np.random.default_rng(seed)
         tables = {}
@@ -233,7 +280,7 @@ class BayesNet:
                 tables[v] = draws.reshape(shapes[v])
         patterns: Dict[tuple, List[int]] = {}
         for r, key in enumerate(coded):
-            patterns.setdefault(key, []).append(r)
+            patterns.setdefault((key, setting[r]), []).append(r)
 
         saved = self._states
         self._states = states   # the engine reads states while the CPTs are being learned
@@ -242,18 +289,22 @@ class BayesNet:
             for _ in range(max_iter):
                 cpts = {v: ([v, *self._parents[v]], tables[v]) for v in variables}
                 counts = {v: np.zeros(shapes[v]) for v in variables}
-                for key, where in patterns.items():
+                for (key, setv), where in patterns.items():
                     observed = {v: x for v, x in zip(variables, key) if x is not None}
-                    if observed and not self._joint_with_evidence([], observed, {}, cpts).sum() > 0:
+                    seen = {v: x for v, x in observed.items() if v not in setv}
+                    do = {v: observed[v] for v in setv}   # an experiment: computed under do()
+                    if seen and not self._joint_with_evidence([], seen, do, cpts).sum() > 0:
                         raise ValueError(f"row {where[0]}: its observed values have probability 0 under the "
                                          "current CPTs; give a starting CPT without that zero")
                     for v in variables:
+                        if v in setv:
+                            continue
                         family = [v, *self._parents[v]]
                         missing = [u for u in family if u not in observed]
                         if not missing:
                             counts[v][tuple(observed[u] for u in family)] += len(where)
                             continue
-                        table = self._joint_with_evidence(missing, observed, {}, cpts)
+                        table = self._joint_with_evidence(missing, seen, do, cpts)
                         slot = tuple(observed[u] if u in observed else slice(None) for u in family)
                         counts[v][slot] += len(where) * table / table.sum()
                 new = m_step(counts)
@@ -268,17 +319,25 @@ class BayesNet:
             self._states = saved
         return tables
 
-    def log_likelihood(self, data: Any) -> float:
-        """Σ over rows of ln P(the row's observed values), in nats (SEMANTICS.md §8)."""
+    def log_likelihood(self, data: Any, intervened: Any = None) -> float:
+        """Σ over rows of ln P(the row's observed values), in nats, under
+        do() of the row's intervened variables (SEMANTICS.md §8)."""
         missing = [v for v, c in self._cpts.items() if c is None]
         if missing:
             raise ValueError(f"no CPT for {missing}: fit or define it first")
+        rows = _rows(data)
+        setting = self._intervened_rows(intervened, len(rows))
         total = 0.0
-        for row in _rows(data):
+        for r, (row, setv) in enumerate(zip(rows, setting)):
             observed = {v: x for v, x in row.items() if v in self._parents and not _is_missing(x)}
-            if not observed:
+            absent = [v for v in setv if v not in observed]
+            if absent:
+                raise ValueError(f"row {r}: {absent} are intervened on but have no value")
+            seen = {v: x for v, x in observed.items() if v not in setv}
+            if not seen:
                 continue
-            p = self._joint_with_evidence([], self._check_states(observed), {}, self._cpts).sum()
+            do = self._check_states({v: observed[v] for v in setv})
+            p = self._joint_with_evidence([], self._check_states(seen), do, self._cpts).sum()
             if not p > 0:
                 return -math.inf
             total += math.log(p)
@@ -628,7 +687,8 @@ class BayesNet:
                 total += value * (dist.get_value(**{n: assignment[n] for n in free}) if free else 1.0)
         return float(total)
 
-    def identifiable(self, query: str, hidden: Sequence[str] | None = None) -> bool:
+    def identifiable(self, query: str, hidden: Sequence[str] | None = None,
+                     experiments: Sequence[Sequence[str]] | None = None) -> bool:
         """Whether the interventional question `query` (like "Y | do(X), Z";
         states optional) has the same answer in every network that agrees with
         this one on the observed variables, that is, whether data without the
@@ -643,6 +703,9 @@ class BayesNet:
         inside = [v for v in seen if v in hidden]
         if inside:
             raise ValueError(f"{inside} are hidden, so a question can't be about them: {query!r}")
+        experiments = self._experiments if experiments is None else experiments
+        if do and any(set(e) == set(do) for e in experiments):
+            return True   # an experiment on exactly these variables measures it
         return _identifiable(self._parents, self._children, set(hidden), targets, list(do), list(evidence))
 
     def _warn_if_unidentifiable(self, targets: List[str], evidence: Iterable[str], do: Any) -> bool:
@@ -652,6 +715,8 @@ class BayesNet:
             return False
         evidence = list(evidence)
         if any(v in self._hidden for v in [*targets, *evidence, *do]):
+            return False
+        if any(set(e) == set(do) for e in self._experiments):
             return False
         if _identifiable(self._parents, self._children, set(self._hidden), targets, list(do), evidence):
             return False

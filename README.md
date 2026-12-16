@@ -75,6 +75,8 @@ net = BayesNet({'Illness': {'states': ['a', 'b']}, 'Symptom': 'Illness', 'Test':
 net.log_likelihood(rows)   # how well it explains the data, to compare fits
 ```
 
+Data from experiments can be mixed in: `fit(rows, intervened=['Treatment'])` (or one list per row) tells it which variables were set rather than observed, so their own CPTs skip those rows and EM treats them as `do()`.
+
 With a hidden variable, some `do()` answers depend on its guessed numbers. `net.identifiable("Test | do(Symptom)")` says whether the data can really answer such a question (the complete ID/IDC algorithms), and `P`, `predict` and `predict_proba` warn when it can't.
 
 **Or write it as plain text**, in a `.bn` file:
@@ -237,7 +239,7 @@ Seeing the effect connects its causes: if the grass is wet and it didn't rain, t
 | `BayesNet(spec)` | build a network |
 | `BayesNet.read_bn(path)`, `parse_bn(text)`, `to_bn()` | read and write the `.bn` text format |
 | `BayesNet.read_bif(path)`, `parse_bif(text)` | read a BIF network |
-| `fit(data, pseudo_count=0, max_iter=200, tol=1e-6, seed=0)` | learn every CPT, with gaps and hidden variables (EM); returns the network |
+| `fit(data, pseudo_count=0, max_iter=200, tol=1e-6, seed=0, intervened=None)` | learn every CPT, with gaps, hidden variables (EM) and experiments; returns the network |
 | `log_likelihood(data)` | how well the network explains the data, in nats |
 | `identifiable(query, hidden=None)` | whether data without the hidden variables can answer a `do()` question |
 | `P(text)` | evaluate a probability string |
