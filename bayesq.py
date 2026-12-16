@@ -1,10 +1,14 @@
-"""bayesq: query Bayesian networks the way you write them, P(X | e).
+"""bayesq: Bayesian networks you can read, query and explain.
 
-    model = BayesModel.given([...])                      # define the network
-    model.P("Rain=yes | GrassWet=wet")                   # a probability
-    model.P("GrassWet | do(Sprinkler=on)")               # an interventional distribution
-    model.when(['X'], {'E': 1}).then()                   # the same, step by step
-    model.d_separated('A', 'B', given='C')               # graph independence
+    net = BayesNet({...})                              # a network with its CPTs
+    net = BayesNet({'Rain': [], 'Wet': 'Rain'}).fit(rows)   # or learn them from data
+
+    net.P("Rain=yes | Wet=wet")                        # a probability
+    net.predict('Rain', {'Wet': 'wet'})                # the most likely state
+    net.predict_proba('Rain', {'Wet': 'wet'})          # the whole distribution
+    net.predict_proba('Wet', do={'Sprinkler': 'on'})   # the effect of an intervention
+    net.explain('Rain=yes', {'Wet': 'wet'})            # why the belief moved
+    net.rank_observations('Rain', {'Wet': 'wet'})      # what to observe next
 
 What each operation computes is defined in SEMANTICS.md. The engine is exact
 variable elimination over numpy arrays.
@@ -13,30 +17,54 @@ from __future__ import annotations
 
 import gzip
 import itertools
+import math
 import os
 import re
 from typing import Any, Dict, Iterable, List, Mapping, Sequence, Tuple
 
 import numpy as np
 
-__all__ = ["BayesModel", "BayesModelInstance", "Query", "BayesItem", "Factor"]
+__all__ = ["BayesNet", "Distribution", "Explanation"]
 
 State = Any  # a str or an int
 _Table = Tuple[Tuple[str, ...], np.ndarray]  # (variables, array with one axis per variable)
+_SPEC_KEYS = {"parents", "states", "cpt", "values"}
+MAX_EXPLAIN_ITEMS = 12
 
 
-class Factor:
-    """A distribution over `variables`: `values[i, j, ...]` is the probability
-    of their i-th, j-th, ... states. Prints like a pgmpy DiscreteFactor."""
+# Results
+
+class Distribution:
+    """A distribution over `variables`. `d['yes']` (one variable) or
+    `d['yes', 'off']` (several) is one probability; `d.to_dict()` gives all.
+    Also has pgmpy's DiscreteFactor attributes and prints like one."""
 
     def __init__(self, variables: Sequence[str], values: np.ndarray,
-                 state_names: Mapping[str, List[State]] | None = None):
+                 state_names: Mapping[str, List[State]] | None = None, notation: str = ""):
         self.variables = list(variables)
         self.values = np.asarray(values, dtype=float)
         self.cardinality = np.array(self.values.shape, dtype=int)
         state_names = state_names or {}
         self.state_names = {v: list(state_names.get(v, range(c)))
                             for v, c in zip(self.variables, self.values.shape)}
+        self.notation = notation or f"P({', '.join(self.variables)})"
+
+    def __getitem__(self, states: State | Tuple[State, ...]) -> float:
+        states = states if isinstance(states, tuple) else (states,)
+        if len(states) != len(self.variables):
+            raise KeyError(f"give one state per variable {self.variables}; got {states}")
+        try:
+            return self.get_value(**dict(zip(self.variables, states)))
+        except ValueError as e:
+            raise KeyError(str(e)) from None
+
+    def to_dict(self) -> Dict[Any, float]:
+        """{state: probability}, or {(state, state, ...): probability} for several variables."""
+        out = {}
+        for idx in np.ndindex(*self.values.shape):
+            key = tuple(self.state_names[v][i] for v, i in zip(self.variables, idx))
+            out[key[0] if len(key) == 1 else key] = float(self.values[idx])
+        return out
 
     def get_value(self, **assignment: State) -> float:
         """The probability of one full assignment, e.g. `get_value(Rain='yes')`."""
@@ -50,6 +78,10 @@ class Factor:
             index.append(i)
         return float(self.values[tuple(index)])
 
+    def _argmax(self) -> Dict[str, State]:
+        best = np.unravel_index(int(np.argmax(self.values)), self.values.shape)
+        return {v: self.state_names[v][int(i)] for v, i in zip(self.variables, best)}
+
     def __str__(self) -> str:
         header = [*self.variables, f"phi({','.join(self.variables)})"]
         rows = [
@@ -59,8 +91,32 @@ class Factor:
         return _grid(header, rows)
 
     def __repr__(self) -> str:
-        scope = ", ".join(f"{v}:{c}" for v, c in zip(self.variables, self.cardinality))
-        return f"<Factor representing phi({scope})>"
+        return f"<Distribution {self.notation}: {self.to_dict()}>"
+
+
+class Explanation:
+    """How each evidence item moved the belief in one target state, in bits
+    of log-odds (SEMANTICS.md §9)."""
+
+    def __init__(self, target: str, conditions: str, prior: float, posterior: float, total_bits: float,
+                 contributions: Dict[str, float], shown: Dict[str, str]):
+        self.target = target
+        self.prior = prior
+        self.posterior = posterior
+        self.total_bits = total_bits
+        self.contributions = dict(sorted(contributions.items(), key=lambda kv: -abs(kv[1])))
+        self._conditions = conditions
+        self._shown = shown
+
+    def __str__(self) -> str:
+        head = f"P({self.target}{self._conditions}) went from {self.prior:.1%} to {self.posterior:.1%}" \
+               f" ({self.total_bits:+.2f} bits)"
+        width = max((len(self._shown[k]) for k in self.contributions), default=0)
+        lines = [f"  {self._shown[k]:<{width}}  {bits:+.2f} bits" for k, bits in self.contributions.items()]
+        return "\n".join([head, *lines])
+
+    def __repr__(self) -> str:
+        return f"<Explanation {self.target}: {self.contributions}>"
 
 
 def _grid(header: List[str], rows: List[List[str]]) -> str:
@@ -84,134 +140,229 @@ def _grid(header: List[str], rows: List[List[str]]) -> str:
     return "\n".join(out)
 
 
-class BayesItem:
-    """The result of one query: P(variables | do(...), evidences) and its distribution."""
+# The network
 
-    def __init__(self, variables: List[str], evidences: Dict[str, State], cpd: Factor | None = None,
-                 do: Dict[str, State] | None = None):
-        self.variables = list(variables)
-        self.evidences = dict(evidences)
-        self.do = dict(do or {})
-        self.cpd = cpd
+class BayesNet:
+    """A discrete Bayesian network (SEMANTICS.md §1).
 
-    def map(self) -> Dict[str, State]:
-        """The most probable joint assignment of the queried variables
-        (SEMANTICS.md §3a). Ties go to the first assignment."""
-        values = self.cpd.values
-        best = np.unravel_index(int(np.argmax(values)), values.shape)
-        return {v: self.cpd.state_names[v][int(i)] for v, i in zip(self.cpd.variables, best)}
+        BayesNet({
+            'Rain': {'states': ['no', 'yes'], 'cpt': {'yes': 0.2}},
+            'Wet':  {'states': ['dry', 'wet'], 'parents': 'Rain',
+                     'cpt': {'no': {'wet': 0.1}, 'yes': {'wet': 0.9}}},
+        })
 
-    def notation(self) -> str:
-        conditions = []
-        if self.do:
-            conditions.append(f"do({', '.join(f'{k}={v}' for k, v in self.do.items())})")
-        conditions += [f"{k}={v}" for k, v in self.evidences.items()]
-        inner = ", ".join(self.variables)
-        if conditions:
-            inner += " | " + ", ".join(conditions)
-        return f"P({inner})"
+    A spec may also be just the parents, `{'Rain': [], 'Wet': 'Rain'}`; then
+    call `fit(rows)` to learn the CPTs.
+    """
 
-    def __str__(self) -> str:
-        text = self.notation()
-        if self.cpd is not None:
-            text += f" \n{self.cpd}"
-        return f"{text}\n"
+    def __init__(self, spec: Mapping[str, Any]):
+        if not isinstance(spec, Mapping):
+            raise TypeError("BayesNet takes a dict from variable name to its spec")
+        specs = {name: _normalise_spec(name, s) for name, s in spec.items()}
+        self._parents = {v: list(s["parents"]) for v, s in specs.items()}
+        for v, parents in self._parents.items():
+            for p in parents:
+                if p not in specs:
+                    raise ValueError(f"{v!r} depends on {p!r}, which is not defined")
+        _require_acyclic(list(specs), [(p, v) for v, ps in self._parents.items() for p in ps])
+        self._children: Dict[str, List[str]] = {v: [] for v in specs}
+        for v, parents in self._parents.items():
+            for p in parents:
+                self._children[p].append(v)
 
-    def __repr__(self) -> str:
-        return f"<BayesItem {self.notation()}>"
+        self._states: Dict[str, List[State] | None] = {v: _states(v, s) for v, s in specs.items()}
+        self._cpts: Dict[str, _Table | None] = {}
+        for v, s in specs.items():
+            if "values" not in s and "cpt" not in s:
+                self._cpts[v] = None
+                continue
+            unknown = [p for p in self._parents[v] if self._states[p] is None]
+            if unknown:
+                raise ValueError(f"the CPT of {v!r} needs the states of its parents {unknown}: "
+                                 "give them 'states' or a CPT")
+            values = s["values"] if "values" in s else _cpt_values(v, s["cpt"], self._parents[v], self._states)
+            self._cpts[v] = _cpt(v, values, self._parents[v], self._states)
 
+    @classmethod
+    def read_bif(cls, path: str | os.PathLike) -> BayesNet:
+        """Read a network from a BIF file (`.gz` allowed); SEMANTICS.md §7."""
+        path = os.fspath(path)
+        opener = gzip.open if path.endswith(".gz") else open
+        with opener(path, "rt", encoding="utf-8") as f:
+            return cls.parse_bif(f.read())
 
-class Query:
-    """An unevaluated query. `when()` and `do()` return new ones, so earlier
-    queries and results never change."""
+    @classmethod
+    def parse_bif(cls, text: str) -> BayesNet:
+        """Read a network from BIF text; SEMANTICS.md §7."""
+        return cls(_parse_bif(text))
 
-    def __init__(self, model: BayesModelInstance, variables: List[str], evidences: Dict[str, State],
-                 do: Dict[str, State] | None = None):
-        self._model = model
-        self.variables = tuple(variables)
-        self.evidences = dict(evidences)
-        self.interventions = dict(do or {})
+    # Inspection
 
-    def do(self, interventions: Mapping[str, State]) -> Query:
-        """Intervene: set each variable to a state, cutting it off from its
-        causes. Gives P(variables | do(interventions), evidences)."""
-        if not isinstance(interventions, Mapping):
-            raise TypeError(
-                "do() takes a mapping from variable to the state it is set to, e.g. {'Sprinkler': 'on'}; "
-                f"got {type(interventions).__name__} {interventions!r}"
-            )
-        self._model._check_states(interventions)
-        twice = [v for v in interventions if v in self.interventions]
-        if twice:
-            raise ValueError(f"{twice} is intervened on twice")
-        clash = [v for v in interventions if v in self.variables or v in self.evidences]
-        if clash:
-            raise ValueError(f"cannot query or observe an intervened variable: {clash}")
-        return Query(self._model, list(self.variables), self.evidences, {**self.interventions, **interventions})
+    @property
+    def variables(self) -> List[str]:
+        return list(self._parents)
 
-    def then(self) -> BayesItem:
-        """Run inference and return the result."""
-        m = self._model
-        values = m._infer(list(self.variables), m._check_states(self.evidences), m._check_states(self.interventions))
-        factor = Factor(self.variables, values, {v: m.nodes[v] for v in self.variables})
-        return BayesItem(list(self.variables), self.evidences, factor, self.interventions)
+    @property
+    def states(self) -> Dict[str, List[State] | None]:
+        return {v: None if s is None else list(s) for v, s in self._states.items()}
 
-    def __repr__(self) -> str:
-        return f"<Query {BayesItem(list(self.variables), self.evidences, do=self.interventions).notation()}>"
+    @property
+    def parents(self) -> Dict[str, List[str]]:
+        return {v: list(p) for v, p in self._parents.items()}
 
+    def values(self, variable: str) -> np.ndarray:
+        """The CPT of `variable` in the `values` layout: one row per state,
+        one column per combination of parent states (last parent fastest)."""
+        self._require_variable(variable)
+        if self._cpts[variable] is None:
+            raise ValueError(f"{variable!r} has no CPT yet; give 'cpt' or 'values', or call fit(data)")
+        table = self._cpts[variable][1]
+        return table.reshape(table.shape[0], -1).copy()
 
-class BayesModelInstance:
-    """A validated Bayesian network, ready to be queried."""
+    # Learning
 
-    def __init__(self, nodes: Dict[str, List[State]], edges: List[tuple], cpts: Dict[str, _Table]):
-        self.nodes = nodes  # variable -> its states, in order
-        self.edges = edges
+    def fit(self, data: Any, pseudo_count: float = 0) -> BayesNet:
+        """Learn every CPT from complete data (a list of dicts or a DataFrame)
+        and return the network. SEMANTICS.md §8."""
+        if not (isinstance(pseudo_count, (int, float)) and pseudo_count >= 0):
+            raise ValueError(f"pseudo_count must be a number >= 0; got {pseudo_count!r}")
+        rows = _rows(data)
+        if not rows:
+            raise ValueError("fit() got no rows")
+        columns: Dict[str, List[State]] = {}
+        for v in self._parents:
+            column = []
+            for i, row in enumerate(rows):
+                value = row.get(v) if isinstance(row, Mapping) else None
+                if _is_missing(value):
+                    raise ValueError(f"row {i} has no value for {v!r}; fit() needs complete data")
+                if isinstance(value, (bool, np.bool_)) or not isinstance(value, (str, int, np.integer)):
+                    raise ValueError(f"values of {v!r} must be a str or an int; row {i} has {value!r}")
+                column.append(value if isinstance(value, str) else int(value))
+            if len({isinstance(x, str) for x in column}) > 1:
+                raise ValueError(f"{v!r} mixes str and int values")
+            columns[v] = column
+
+        states = {}
+        for v, column in columns.items():
+            declared = self._states[v]
+            if declared is None:
+                states[v] = sorted(set(column))
+                continue
+            for i, value in enumerate(column):
+                if _state_index(declared, value) is None:
+                    raise ValueError(f"row {i}: {_not_a_state(v, value, declared)}")
+            states[v] = declared
+
+        cpts = {}
+        for v, parents in self._parents.items():
+            scope = [v, *parents]
+            shape = [len(states[u]) for u in scope]
+            counts = np.zeros(shape)
+            index = {u: {s: i for i, s in enumerate(states[u])} for u in scope}
+            for r in range(len(rows)):
+                counts[tuple(index[u][columns[u][r]] for u in scope)] += 1
+            k = shape[0]
+            totals = counts.sum(axis=0) + k * pseudo_count
+            with np.errstate(invalid="ignore", divide="ignore"):
+                table = np.where(totals > 0, (counts + pseudo_count) / totals, 1.0 / k)
+            cpts[v] = _cpt(v, table.reshape(k, -1), parents, states)
+        self._states = states
         self._cpts = cpts
-        self._parents = {v: list(cpts[v][0][1:]) for v in nodes}
-        self._children: Dict[str, List[str]] = {v: [] for v in nodes}
-        for parent, child in edges:
-            self._children[parent].append(child)
+        return self
 
     # Queries
 
-    def when(self, variables: Sequence[str] | str, evidences: Mapping[str, State] | None = None) -> Query:
-        """Ask for P(variables | evidences). Returns a new `Query`; call `.then()` on it."""
-        variables = _as_list(variables)
-        if evidences is None:
-            evidences = {}
-        if not isinstance(evidences, Mapping):
-            raise TypeError(
-                "evidences must map each observed variable to its observed state, "
-                f"e.g. {{'Rain': 'yes'}}; got {type(evidences).__name__} {evidences!r}"
-            )
-        if not variables:
-            raise ValueError("when() needs at least one variable to query")
-        for name in variables:
-            self._require_variable(name)
-        self._check_states(evidences)
-        if len(set(variables)) != len(variables):
-            raise ValueError(f"a variable is queried twice: {variables}")
-        overlap = [v for v in variables if v in evidences]
-        if overlap:
-            raise ValueError(f"cannot query a variable that is also evidence: {overlap}")
-        return Query(self, variables, dict(evidences))
+    def predict_proba(self, target: str | Sequence[str], evidence: Any = None,
+                      do: Mapping[str, State] | None = None) -> Distribution | List[Distribution]:
+        """P(target | do, evidence) as a Distribution (SEMANTICS.md §2-3).
+        With a list of evidence dicts or a DataFrame, one per row (§3b)."""
+        targets = _as_list(target)
+        batch = _batch(evidence)
+        if batch is not None:
+            return [self._query(targets, _clean(row, targets), do) for row in batch]
+        return self._query(targets, evidence, do)
 
-    def then(self):
-        raise TypeError("call when(...) before then(): model.when(['X'], {'E': 1}).then()")
+    def predict(self, target: str | Sequence[str], evidence: Any = None,
+                do: Mapping[str, State] | None = None) -> Any:
+        """The most likely state of `target` (a name), or the most likely joint
+        assignment (a list of names, as a dict). SEMANTICS.md §3a-3b."""
+        result = self.predict_proba(target, evidence, do)
+        pick = (lambda d: d._argmax()[target]) if isinstance(target, str) else (lambda d: d._argmax())
+        return [pick(d) for d in result] if isinstance(result, list) else pick(result)
 
-    def P(self, text: str) -> float | Factor:
+    def P(self, text: str) -> float | Distribution:
         """Evaluate a query written in Bayes notation (SEMANTICS.md §6):
-        `P("Rain=yes | GrassWet=wet")` is a float, `P("Rain | GrassWet=wet")`
-        a Factor, and `do(...)` may appear among the conditions."""
-        query, assignment = self._parse(text)
-        factor = query.then().cpd
-        return factor.get_value(**assignment) if assignment else factor
+        `P("Rain=yes | Wet=wet")` is a float, `P("Rain | Wet=wet")` a
+        Distribution, and `do(...)` may appear among the conditions."""
+        targets, assignment, evidence, do = self._parse(text)
+        dist = self._query(targets, evidence, do or None)
+        return dist.get_value(**assignment) if assignment else dist
+
+    def explain(self, target: str, evidence: Mapping[str, State] | None = None,
+                do: Mapping[str, State] | None = None) -> Explanation:
+        """Split the change in belief in `target` ("Var=state") among the
+        evidence items: Shapley values in bits of log-odds (SEMANTICS.md §9)."""
+        if len(_split_top(target, ",")) > 1 or "|" in target:
+            raise ValueError(f"explain() needs one target like 'Rain=yes'; got {target!r}")
+        var, state = self._parse_item(target, target)
+        if state is None:
+            raise ValueError(f"explain() needs a target state, like {var}={self._states[var][0]}")
+        evidence = _clean(evidence or {}, [])
+        posterior = self._query([var], evidence, do)[state]  # also validates the arguments
+        if not 0 < posterior < 1:
+            raise ValueError(f"P({target} | evidence) is {posterior}: a certain belief has no finite log-odds")
+        items = list(evidence)
+        n = len(items)
+        if n > MAX_EXPLAIN_ITEMS:
+            raise ValueError(f"explain() handles at most {MAX_EXPLAIN_ITEMS} evidence items exactly; got {n}")
+
+        logodds = {}
+        for mask in range(1 << n):
+            subset = {items[i]: evidence[items[i]] for i in range(n) if mask >> i & 1}
+            p = self._query([var], subset, do)[state]
+            logodds[mask] = math.log2(p / (1 - p))
+        weight = [math.factorial(s) * math.factorial(n - s - 1) / math.factorial(n) for s in range(n)]
+        contributions = {}
+        for i, item in enumerate(items):
+            contributions[item] = sum(
+                weight[bin(mask).count("1")] * (logodds[mask | 1 << i] - logodds[mask])
+                for mask in range(1 << n) if not mask >> i & 1
+            )
+        prior = self._query([var], {}, do)[state]
+        conditions = f" | {_conditions_text(do, {})}" if do else ""
+        shown = {k: f"{k}={v}" for k, v in evidence.items()}
+        total = logodds[(1 << n) - 1] - logodds[0]  # v(N) - v(empty), computed directly
+        return Explanation(f"{var}={state}", conditions, prior, posterior, total, contributions, shown)
+
+    def rank_observations(self, target: str, evidence: Mapping[str, State] | None = None,
+                          do: Mapping[str, State] | None = None,
+                          candidates: Sequence[str] | None = None) -> List[Tuple[str, float]]:
+        """Rank unobserved variables by expected information gain about
+        `target`, in bits, highest first (SEMANTICS.md §10)."""
+        evidence = _clean(evidence or {}, [])
+        self._query([target], evidence, do)  # validates the arguments
+        do = dict(do or {})
+        if candidates is None:
+            candidates = [v for v in self._parents if v != target and v not in evidence and v not in do]
+        for c in candidates:
+            self._require_variable(c)
+            if c == target or c in evidence or c in do:
+                raise ValueError(f"candidate {c!r} is the target or already observed or set")
+        gains = []
+        for c in candidates:
+            joint = self._query([target, c], evidence, do or None).values
+            pt, pc = joint.sum(axis=1), joint.sum(axis=0)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                terms = np.where(joint > 0, joint * np.log2(joint / np.outer(pt, pc)), 0.0)
+            gains.append((c, max(float(terms.sum()), 0.0)))
+        position = {v: i for i, v in enumerate(self._parents)}
+        return sorted(gains, key=lambda g: (-round(g[1], 12), position[g[0]]))
 
     def d_separated(self, x: Sequence[str] | str, y: Sequence[str] | str,
                     given: Sequence[str] | str = ()) -> bool:
-        """Whether x and y are d-separated by `given` in the network's graph.
-        True means x and y are independent given `given` for any CPTs on
-        this graph (see SEMANTICS.md §5)."""
+        """Whether x and y are d-separated by `given` in the graph. True means
+        x and y are independent given `given` for any CPTs (SEMANTICS.md §5)."""
         xs, ys, zs = _as_list(x), _as_list(y), _as_list(given)
         if not xs or not ys:
             raise ValueError("d_separated() needs at least one variable on each side")
@@ -221,38 +372,58 @@ class BayesModelInstance:
             raise ValueError(f"x, y and given must not overlap: {xs}, {ys}, {zs}")
         return not (_reachable(set(xs), set(zs), self._parents, self._children) & set(ys))
 
-    # Inspection
-
-    def parents(self, variable: str) -> List[str]:
-        """The parents of `variable`, in the order its CPT columns use."""
-        self._require_variable(variable)
-        return list(self._parents[variable])
-
-    def values(self, variable: str) -> np.ndarray:
-        """The CPT of `variable` in the `values` layout: one row per state,
-        one column per combination of parent states (last parent fastest)."""
-        self._require_variable(variable)
-        table = self._cpts[variable][1]
-        return table.reshape(table.shape[0], -1).copy()
-
     # Internals
 
     def _require_variable(self, name: str) -> None:
-        if name not in self.nodes:
-            raise ValueError(f"unknown variable {name!r}; the model has {list(self.nodes)}")
+        if name not in self._parents:
+            raise ValueError(f"unknown variable {name!r}; the network has {list(self._parents)}")
 
     def _check_states(self, assignment: Mapping[str, State]) -> Dict[str, int]:
         """Validate {variable: state} and return {variable: state index}."""
         indices = {}
         for name, state in assignment.items():
             self._require_variable(name)
-            i = _state_index(self.nodes[name], state)
+            states = self._states[name] or []
+            i = _state_index(states, state)
             if i is None:
-                raise ValueError(_not_a_state(name, state, self.nodes[name]))
+                raise ValueError(_not_a_state(name, state, states))
             indices[name] = i
         return indices
 
-    def _parse(self, text: str) -> Tuple[Query, Dict[str, State]]:
+    def _query(self, targets: List[str], evidence: Any, do: Any) -> Distribution:
+        if evidence is None:
+            evidence = {}
+        if not isinstance(evidence, Mapping):
+            raise TypeError("evidence must map each observed variable to its observed state, "
+                            f"e.g. {{'Rain': 'yes'}}; got {type(evidence).__name__} {evidence!r}")
+        if do is None:
+            do = {}
+        if not isinstance(do, Mapping):
+            raise TypeError("do must map each variable to the state it is set to, e.g. {'Sprinkler': 'on'}; "
+                            f"got {type(do).__name__} {do!r}")
+        evidence = _clean(evidence, [])
+        if not targets:
+            raise ValueError("a query needs at least one target variable")
+        for name in targets:
+            self._require_variable(name)
+        if len(set(targets)) != len(targets):
+            raise ValueError(f"a variable is queried twice: {targets}")
+        ev_index = self._check_states(evidence)
+        do_index = self._check_states(do)
+        overlap = [v for v in targets if v in evidence]
+        if overlap:
+            raise ValueError(f"cannot query a variable that is also evidence: {overlap}")
+        clash = [v for v in do if v in targets or v in evidence]
+        if clash:
+            raise ValueError(f"cannot query or observe an intervened variable: {clash}")
+        missing = [v for v, c in self._cpts.items() if c is None]
+        if missing:
+            raise ValueError(f"no CPT for {missing}: give 'cpt' or 'values', or call fit(data)")
+        values = self._infer(targets, ev_index, do_index)
+        notation = f"P({', '.join(targets)}" + (f" | {_conditions_text(do, evidence)}" if do or evidence else "") + ")"
+        return Distribution(targets, values, {v: self._states[v] for v in targets}, notation)
+
+    def _parse(self, text: str):
         s = text.strip()
         if s.startswith("P(") and s.endswith(")") and _balanced(s[2:-1]):
             s = s[2:-1]
@@ -277,14 +448,12 @@ class BayesModelInstance:
             for a in assignments:
                 name, state = self._parse_item(a, text)
                 if state is None:
-                    raise ValueError(f"condition {name!r} needs a state, e.g. {name}={self.nodes[name][0]}: {text!r}")
+                    raise ValueError(f"condition {name!r} needs a state, e.g. {name}={self._states[name][0]}: {text!r}")
                 if name in evidence or name in do:
                     raise ValueError(f"{name!r} appears twice in the conditions: {text!r}")
                 target[name] = state
-        query = self.when([name for name, _ in items], evidence)
-        if do:
-            query = query.do(do)
-        return query, {name: state for name, state in items if state is not None}
+        assignment = {name: state for name, state in items if state is not None}
+        return [name for name, _ in items], assignment, evidence, do
 
     def _parse_item(self, item: str, text: str) -> Tuple[str, State | None]:
         name, eq, token = item.partition("=")
@@ -294,10 +463,10 @@ class BayesModelInstance:
         self._require_variable(name)
         if not eq:
             return name, None
-        for state in self.nodes[name]:
+        for state in self._states[name] or []:
             if str(state) == token:
                 return name, state
-        raise ValueError(_not_a_state(name, token, self.nodes[name]))
+        raise ValueError(_not_a_state(name, token, self._states[name]))
 
     def _infer(self, query: List[str], evidence: Dict[str, int], do: Dict[str, int]) -> np.ndarray:
         """P(query | do, evidence) as an array with one axis per query variable,
@@ -327,7 +496,7 @@ class BayesModelInstance:
 
         hidden = relevant - set(query) - set(fixed)
         while hidden:
-            var = min(hidden, key=lambda h: _elimination_cost(h, factors, self.nodes))
+            var = min(hidden, key=lambda h: _elimination_cost(h, factors, self._states))
             hidden.remove(var)
             involved = [f for f in factors if var in f[0]]
             factors = [f for f in factors if var not in f[0]]
@@ -339,97 +508,62 @@ class BayesModelInstance:
         table = np.transpose(table, [scope.index(v) for v in query])
         total = table.sum()
         if not total > 0:
-            shown = ", ".join([*(f"do({k}={self.nodes[k][v]})" for k, v in do.items()),
-                               *(f"{k}={self.nodes[k][v]}" for k, v in evidence.items())])
-            raise ValueError(f"the evidence {shown} is impossible in this model (probability 0)")
+            shown = _conditions_text({k: self._states[k][v] for k, v in do.items()},
+                                     {k: self._states[k][v] for k, v in evidence.items()})
+            raise ValueError(f"the evidence {shown} is impossible in this network (probability 0)")
         return table / total
 
 
-class BayesModel:
-    """Builds Bayesian networks."""
+# Building a network
 
-    @staticmethod
-    def given(probs: List[Dict[str, Any]]) -> BayesModelInstance:
-        """Build a network from one dict per variable (SEMANTICS.md §1).
-
-        Each dict has 'variable' (its name), its CPT as either 'values' (one
-        row per state, one column per combination of parent states, last
-        parent fastest) or 'cpt' (the same by name), and optionally
-        'evidences' (its parents) and 'states' (its state names).
-        Variables may be listed in any order.
-        """
-        specs: Dict[str, Dict[str, Any]] = {}
-        for prob in probs:
-            variable = prob["variable"]
-            if variable in specs:
-                raise ValueError(f"variable {variable!r} is defined twice")
-            if ("values" in prob) == ("cpt" in prob):
-                raise ValueError(f"give exactly one of 'values' and 'cpt' for {variable!r}")
-            specs[variable] = prob
-
-        # First pass: every variable's states, so parents may be declared
-        # after their children.
-        nodes = {v: _states(v, p) for v, p in specs.items()}
-
-        edges = []
-        for variable, prob in specs.items():
-            for parent in prob.get("evidences", []):
-                if parent not in specs:
-                    raise ValueError(f"{variable!r} depends on {parent!r}, which is not defined")
-                edges.append((parent, variable))
-        _require_acyclic(list(specs), edges)
-
-        cpts = {}
-        for variable, prob in specs.items():
-            parents = list(prob.get("evidences", []))
-            values = prob["values"] if "values" in prob else _cpt_values(variable, prob["cpt"], parents, nodes)
-            cpts[variable] = _cpt(variable, values, parents, nodes)
-        return BayesModelInstance(nodes, edges, cpts)
-
-    @staticmethod
-    def read_bif(path: str | os.PathLike) -> BayesModelInstance:
-        """Read a network from a BIF file (`.gz` allowed); SEMANTICS.md §7."""
-        path = os.fspath(path)
-        opener = gzip.open if path.endswith(".gz") else open
-        with opener(path, "rt", encoding="utf-8") as f:
-            return BayesModel.parse_bif(f.read())
-
-    @staticmethod
-    def parse_bif(text: str) -> BayesModelInstance:
-        """Read a network from BIF text; SEMANTICS.md §7."""
-        return BayesModel.given(_parse_bif(text))
+def _normalise_spec(name: str, spec: Any) -> Dict[str, Any]:
+    if isinstance(spec, str):
+        spec = {"parents": [spec]}
+    elif isinstance(spec, (list, tuple)):
+        spec = {"parents": list(spec)}
+    elif not isinstance(spec, Mapping):
+        raise TypeError(f"the spec of {name!r} must be a dict, or a list of parents; got {spec!r}")
+    unknown = [k for k in spec if k not in _SPEC_KEYS]
+    if unknown:
+        raise ValueError(f"unknown key {unknown[0]!r} for {name!r}; use {sorted(_SPEC_KEYS)}")
+    if "values" in spec and "cpt" in spec:
+        raise ValueError(f"give 'cpt' or 'values' for {name!r}, not both")
+    spec = dict(spec)
+    parents = spec.get("parents", [])
+    spec["parents"] = [parents] if isinstance(parents, str) else list(parents)
+    return spec
 
 
-# Building a model
-
-def _states(variable: str, prob: Mapping[str, Any]) -> List[State]:
-    if "states" in prob:
-        states = list(prob["states"])
+def _states(variable: str, spec: Mapping[str, Any]) -> List[State] | None:
+    if "states" in spec:
+        states = list(spec["states"])
         for s in states:
             if isinstance(s, (bool, np.bool_)) or not isinstance(s, (str, int, np.integer)):
                 raise ValueError(f"each state of {variable!r} must be a str or an int; got {s!r}")
         states = [s if isinstance(s, str) else int(s) for s in states]
         if len({str(s) for s in states}) != len(states):
             raise ValueError(f"a state of {variable!r} is given twice: {states}")
-        if "values" in prob and len(states) != len(prob["values"]):
-            raise ValueError(f"{variable!r} has {len(states)} states but 'values' has {len(prob['values'])} rows")
+        if "values" in spec and len(states) != len(spec["values"]):
+            raise ValueError(f"{variable!r} has {len(states)} states but 'values' has {len(spec['values'])} rows")
         return states
-    if "values" in prob:
-        return list(range(len(prob["values"])))
+    if "values" in spec:
+        return list(range(len(spec["values"])))
+    if "cpt" not in spec:
+        return None
     # 'cpt' without 'states': the number of states comes from a list distribution.
-    cpt = prob["cpt"]
-    dists = [cpt] if not prob.get("evidences") else list(cpt.values()) if isinstance(cpt, Mapping) else []
+    cpt = spec["cpt"]
+    dists = [cpt] if not spec["parents"] else list(cpt.values()) if isinstance(cpt, Mapping) else []
     lengths = {len(d) for d in dists if isinstance(d, (list, tuple))}
     if len(lengths) != 1:
         raise ValueError(f"give 'states' for {variable!r}, or write at least one of its distributions as a list")
     return list(range(lengths.pop()))
 
 
-def _cpt_values(variable: str, cpt: Any, parents: List[str], nodes: Dict[str, List[State]]) -> List[List[float]]:
+def _cpt_values(variable: str, cpt: Any, parents: List[str], states: Dict[str, List[State]]) -> List[List[float]]:
     """Turn a `cpt` written by name into the `values` layout (SEMANTICS.md §1)."""
-    states = nodes[variable]
+    own = states[variable]
     if not parents:
-        return [[p] for p in _distribution(variable, cpt, states)]
+        return [[p] for p in _distribution(variable, cpt, own)]
     if not isinstance(cpt, Mapping):
         raise ValueError(f"'cpt' of {variable!r} must be a dict from parent states {parents} to distributions")
     columns: Dict[Tuple[int, ...], List[float]] = {}
@@ -439,16 +573,16 @@ def _cpt_values(variable: str, cpt: Any, parents: List[str], nodes: Dict[str, Li
             raise ValueError(f"'cpt' of {variable!r}: key {key!r} needs one state per parent {parents}")
         index = []
         for parent, state in zip(parents, combo):
-            i = _state_index(nodes[parent], state)
+            i = _state_index(states[parent], state)
             if i is None:
                 raise ValueError(f"'cpt' of {variable!r}: unknown parent state {parent}={state!r}; "
-                                 f"its states are {nodes[parent]}")
+                                 f"its states are {states[parent]}")
             index.append(i)
         if tuple(index) in columns:
             raise ValueError(f"'cpt' of {variable!r}: parent states {combo} are given twice")
-        columns[tuple(index)] = _distribution(variable, dist, states)
-    order = list(itertools.product(*[range(len(nodes[p])) for p in parents]))
-    missing = [tuple(nodes[p][i] for p, i in zip(parents, idx)) for idx in order if idx not in columns]
+        columns[tuple(index)] = _distribution(variable, dist, own)
+    order = list(itertools.product(*[range(len(states[p])) for p in parents]))
+    missing = [tuple(states[p][i] for p, i in zip(parents, idx)) for idx in order if idx not in columns]
     if missing:
         raise ValueError(f"'cpt' of {variable!r}: missing parent states {missing[:5]}"
                          + (f" and {len(missing) - 5} more" if len(missing) > 5 else ""))
@@ -481,7 +615,7 @@ def _distribution(variable: str, dist: Any, states: List[State]) -> List[float]:
     return probs
 
 
-def _cpt(variable: str, values: Any, parents: List[str], nodes: Dict[str, List[State]]) -> _Table:
+def _cpt(variable: str, values: Any, parents: List[str], states: Dict[str, List[State]]) -> _Table:
     """Validate a CPT (SEMANTICS.md §1) and reshape it to one axis per variable."""
     try:
         table = np.asarray(values, dtype=float)
@@ -490,8 +624,8 @@ def _cpt(variable: str, values: Any, parents: List[str], nodes: Dict[str, List[S
     if table is None or table.ndim != 2:
         raise ValueError(f"invalid CPT for {variable!r}: 'values' must be a 2-D table "
                          "(one row per state, one column per combination of parent states)")
-    parent_cards = [len(nodes[p]) for p in parents]
-    expected = (len(nodes[variable]), int(np.prod(parent_cards)) if parents else 1)
+    parent_cards = [len(states[p]) for p in parents]
+    expected = (len(states[variable]), int(np.prod(parent_cards)) if parents else 1)
     if table.shape != expected:
         raise ValueError(f"invalid CPT for {variable!r}: 'values' must have shape {expected} "
                          f"(one column per combination of parent states); got {table.shape}")
@@ -516,8 +650,45 @@ def _state_index(states: List[State], value: Any) -> int | None:
     return next((i for i, s in enumerate(states) if isinstance(s, int) and s == int(value)), None)
 
 
-def _not_a_state(variable: str, value: Any, states: List[State]) -> str:
+def _not_a_state(variable: str, value: Any, states: List[State] | None) -> str:
     return f"{variable}={value!r} is not a state of {variable}; its states are {states}"
+
+
+# Rows, batches and missing values
+
+def _is_missing(value: Any) -> bool:
+    if value is None:
+        return True
+    if isinstance(value, float) and math.isnan(value):
+        return True
+    return type(value).__name__ in ("NAType", "NaTType")
+
+
+def _rows(data: Any) -> List[Mapping[str, Any]]:
+    if hasattr(data, "to_dict") and not isinstance(data, Mapping):
+        return data.to_dict("records")
+    return list(data)
+
+
+def _batch(evidence: Any) -> List[Mapping[str, Any]] | None:
+    """The rows if `evidence` is a batch (a list of dicts or a DataFrame), else None."""
+    if hasattr(evidence, "to_dict") and not isinstance(evidence, Mapping):
+        return evidence.to_dict("records")
+    if isinstance(evidence, (list, tuple)) and all(isinstance(r, Mapping) for r in evidence):
+        return list(evidence)
+    return None
+
+
+def _clean(row: Any, drop: Sequence[str]) -> Any:
+    """`row` without unobserved (None/NaN) entries and without `drop`."""
+    if not isinstance(row, Mapping):
+        return row
+    return {k: v for k, v in row.items() if k not in drop and not _is_missing(v)}
+
+
+def _conditions_text(do: Mapping[str, State], evidence: Mapping[str, State]) -> str:
+    parts = [f"do({', '.join(f'{k}={v}' for k, v in do.items())})"] if do else []
+    return ", ".join(parts + [f"{k}={v}" for k, v in evidence.items()])
 
 
 # Inference
@@ -539,13 +710,13 @@ def _multiply(factors: Iterable[_Table]) -> _Table:
     return tuple(scope), result
 
 
-def _elimination_cost(var: str, factors: List[_Table], nodes: Dict[str, List[State]]) -> int:
+def _elimination_cost(var: str, factors: List[_Table], states: Dict[str, List[State]]) -> int:
     """Size of the table created by eliminating `var` (greedy weighted min-neighbours)."""
     scope = set()
     for variables, _ in factors:
         if var in variables:
             scope.update(variables)
-    return int(np.prod([len(nodes[v]) for v in scope]))
+    return int(np.prod([len(states[v]) for v in scope]))
 
 
 def _reachable(xs: set, zs: set, parents: Dict[str, List[str]], children: Dict[str, List[str]]) -> set:
@@ -639,8 +810,8 @@ def _as_list(names: Sequence[str] | str) -> List[str]:
 _BIF_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|//[^\n]*|/\*.*?\*/|[{}()\[\];,|]|[^\s{}()\[\];,|"]+', re.S)
 
 
-def _parse_bif(text: str) -> List[Dict[str, Any]]:
-    """BIF text -> specs for BayesModel.given (SEMANTICS.md §7)."""
+def _parse_bif(text: str) -> Dict[str, Dict[str, Any]]:
+    """BIF text -> a BayesNet spec (SEMANTICS.md §7)."""
     tokens = [t for t in _BIF_TOKEN.findall(text) if not t.startswith(("//", "/*"))]
     pos = 0
 
@@ -685,7 +856,7 @@ def _parse_bif(text: str) -> List[Dict[str, Any]]:
         return out
 
     states: Dict[str, List[str]] = {}
-    probs: Dict[str, Dict[str, Any]] = {}
+    spec: Dict[str, Dict[str, Any]] = {}
     while peek() is not None:
         keyword = take()
         if keyword == "network":
@@ -748,11 +919,10 @@ def _parse_bif(text: str) -> List[Dict[str, Any]]:
             take("}")
             if cpt is None:
                 raise ValueError(f"BIF: no table for {name!r}")
-            probs[name] = {"variable": name, "states": states[name], "cpt": cpt,
-                           **({"evidences": parents} if parents else {})}
+            spec[name] = {"parents": parents, "states": states[name], "cpt": cpt}
         else:
             raise ValueError(f"BIF: unexpected {keyword!r} (token {pos - 1})")
-    missing = [v for v in states if v not in probs]
+    missing = [v for v in states if v not in spec]
     if missing:
         raise ValueError(f"BIF: no probability block for {missing}")
-    return list(probs.values())
+    return spec

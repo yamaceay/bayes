@@ -1,30 +1,46 @@
 # bayesq semantics
 
 What every operation computes, defined precisely enough to test. Each
-definition below names the tests that check it and the oracle they check it
+definition names the tests that check it and the oracle they check it
 against. If the code and this document disagree, that is a bug in one of them.
 
-Notation: a model has variables V = {V1..Vn}. Each Vi has states 0..ki-1,
-parents pa(Vi) and a CPT P(Vi | pa(Vi)).
+Notation: a network has variables V1..Vn. Each Vi has states, parents pa(Vi)
+and a CPT P(Vi | pa(Vi)).
 
-## 1. Model
+## 0. Interface
 
-**Input.** `BayesModel.given([{'variable', 'values' | 'cpt', 'evidences'?, 'states'?}, ...])`.
-Variables may be listed in any order.
+```python
+net = BayesNet(spec)                          # §1
+net = BayesNet(structure).fit(rows)           # §8: learn the CPTs from data
+net.P("A=a | B=b, do(C=c)")                   # §6: a number or a distribution
+net.predict_proba(target, evidence, do=...)   # §2-3: a Distribution
+net.predict(target, evidence, do=...)         # §3a: the most likely state(s)
+net.explain("A=a", evidence, do=...)          # §9: what moved the belief
+net.rank_observations(target, evidence)       # §10: what to observe next
+net.d_separated(x, y, given=z)                # §5
+BayesNet.read_bif(path)                       # §7
+```
+
+## 1. Network
+
+**Input.** `BayesNet({name: spec, ...})`. Each `spec` is a dict with the keys
+`parents` (a list, or one name as a string), `states`, and the CPT as `cpt`
+or `values`; any other key is a `ValueError` (it catches typos). A spec may
+also be just the parents (a list or a string): `{'Rain': [], 'Wet': 'Rain'}`.
+A variable without a CPT must get one from `fit` (§8) before any query.
 
 **States.** `states` lists a variable's states in order. Each must be a `str`
 or an `int` (not `bool`), with no two equal and no two with the same `str()`
-(so `1` and `'1'` cannot both be states). Without `states`, a variable's
-states are `0, 1, ..., k-1`. Everywhere a state is given (evidence, `do`,
-`get_value`, `P("...")`), it must be one of these values exactly: with
-`states=['no', 'yes']`, `'yes'` is valid and `1` is not. Ints match ints
-(numpy integers included); `1.0` and `True` match nothing.
+(so `1` and `'1'` cannot both be states). Without `states`, states are
+`0, 1, ..., k-1`, with k taken from the CPT. Everywhere a state is given
+(evidence, `do`, a `Distribution` lookup, `P("...")`), it must be one of
+these exactly: with `states=['no', 'yes']`, `'yes'` is valid and `1` is not.
+Ints match ints (numpy integers included); `1.0` and `True` match nothing.
 
 **`values`** has one row per state and one column per combination of parent
 states, the last parent changing fastest (the pgmpy `TabularCPD` layout).
 
-**`cpt`** is the same table written by name; exactly one of `values` and
-`cpt` must be given.
+**`cpt`** is the same table written by name:
 
 - A **distribution** is a list with one probability per state, in order, or
   a dict from state to probability. A dict may leave out **at most one**
@@ -32,67 +48,65 @@ states, the last parent changing fastest (the pgmpy `TabularCPD` layout).
   most 1e-9 (rounding), and the left-out state then gets 0.
 - For a variable **without parents**, `cpt` is one distribution.
 - For a variable **with parents**, `cpt` is a dict from parent states to a
-  distribution. The key is a tuple of parent states in `evidences` order;
-  with one parent it may also be the bare state. Every combination must
-  appear exactly once (`'no'` and `('no',)` are the same key).
-
-Without `states`, a variable defined by `cpt` needs at least one
-distribution written as a list; its length gives the number of states.
+  distribution. The key is a tuple of parent states in `parents` order; with
+  one parent it may also be the bare state. Every combination must appear
+  exactly once (`'no'` and `('no',)` are the same key).
+- Without `states`, at least one distribution must be a list; its length
+  gives the number of states.
 
 `cpt` is turned into `values` and then validated exactly like `values`.
 
-**Inspection.** `model.nodes[v]` is v's states, `model.parents(v)` its parents
-in column order, and `model.values(v)` its CPT in the `values` layout.
+**Validity.** `ValueError` when: a parent is not defined; the parent graph
+has a cycle (the message names it); `values` is not a 2-D table of shape
+(k, product of parent cardinalities); any entry is negative or not finite;
+any column sums to something other than 1 within `atol=0.01`, the tolerance
+pgmpy uses. Columns are **not** renormalised (pgmpy does not either).
 
-**Validity.** A model is rejected with `ValueError` when:
+**Inspection.** `net.variables` (in definition order), `net.states[v]`,
+`net.parents[v]` (in CPT column order) and `net.values(v)` (the CPT in the
+`values` layout).
 
-- a variable is defined twice, or a parent is not defined;
-- the parent graph has a cycle (the message names it);
-- `values` is not a 2-D table of shape (k, product of parent cardinalities);
-- any entry is negative;
-- any column sums to something other than 1 within `atol=0.01`, the same
-  tolerance pgmpy uses. Columns are **not** renormalised (pgmpy does not
-  either), so a column summing to 0.995 is used as given.
+**Joint distribution.** P(v) = Π_i P(vi | pa_i). Every query is defined in
+terms of this product or the truncated product of §3.
 
-**Joint distribution.** P(v) = Π_i P(vi | pa_i). Every query below is defined
-in terms of this product (or the truncated product of section 3).
+## 2. Distributions: P(Q | E=e)
 
-## 2. Observational query: P(Q | E=e)
-
-`model.when(Q, e).then()`
+`net.predict_proba(Q, e)` with Q a name or a list of names.
 
 P(Q=q | E=e) = Σ_{h} P(q, e, h) / P(e), summing over all states h of the
 variables not in Q or E.
 
 - **P(e) = 0** raises `ValueError` (the conditional is undefined). pgmpy 0.x
-  returned NaN and pgmpy 1.x returns an unnormalised wrong answer; both are
-  rejected here.
+  returned NaN and pgmpy 1.x returns an unnormalised wrong answer.
 - **No evidence** gives the marginal (or joint marginal) of Q.
-- **Result.** A `Factor` over Q, **in the order Q was given**. It has
-  `variables`, `cardinality`, `values` (an ndarray of shape `cardinality`),
-  `state_names` and `get_value(**assignment)`, and it prints exactly like a
-  pgmpy `DiscreteFactor`. These match pgmpy's result for the same query.
-- **Arguments.** Q must be non-empty without repeats; every name must exist;
-  Q and E must not overlap; every evidence state must exist.
+- **Unobserved entries.** An evidence value of `None` or NaN means "not
+  observed" and is dropped. With batches (§3b), so is the target's own column.
+- **Result.** A `Distribution` over Q, **in the order Q was given**. `d['yes']`
+  (one variable) or `d['yes', 'off']` (several) is one probability, and
+  `d.to_dict()` all of them. For pgmpy compatibility it also has `variables`,
+  `cardinality`, `values` (an ndarray of shape `cardinality`), `state_names`
+  and `get_value(**assignment)`, and it prints exactly like a pgmpy
+  `DiscreteFactor`; these match pgmpy's result for the same query.
+- **Arguments.** Q non-empty without repeats; every name exists; Q and E do
+  not overlap; every evidence state exists.
 
 Algorithm: variable elimination after removing barren nodes (variables that
 are not ancestors of Q ∪ E sum out to 1 and are dropped). Neither step changes
 the answer; the elimination order only changes speed.
 
-Tests: `test_engine.py` (against brute-force enumeration of the joint, the
-definition itself), `test_pgmpy_parity.py` (against pgmpy on random networks
-and the bnlearn networks).
+Tests: `test_engine.py` (brute-force enumeration of the joint, the definition
+itself), `test_pgmpy_parity.py` (pgmpy on random networks and the bnlearn
+networks).
 
-## 3. Interventional query: P(Q | do(X=x), E=e)
+## 3. Interventions: P(Q | do(X=x), E=e)
 
-`model.when(Q, e).do({X: x}).then()`
+`net.predict_proba(Q, e, do={X: x})`, and `do=` on every query method.
 
-The model is read as a causal Bayesian network: every edge is a direct causal
-effect and there are no hidden common causes. Under that assumption
-intervening on X replaces X's mechanism with the constant x and leaves every
-other CPT unchanged. This is the **truncated factorisation** (Pearl,
-*Causality*, 2nd ed., 2009, eq. 3.10; Pearl, Glymour & Jewell, *Causal
-Inference in Statistics: A Primer*, 2016, §3.2):
+The network is read as causal: every edge is a direct causal effect and there
+are no hidden common causes. Intervening on X replaces X's mechanism with the
+constant x and leaves every other CPT unchanged. This is the **truncated
+factorisation** (Pearl, *Causality*, 2nd ed., 2009, eq. 3.10; Pearl, Glymour
+& Jewell, *Causal Inference in Statistics: A Primer*, 2016, §3.2):
 
     P_x(v) = Π_{i : Vi ∉ X} P(vi | pa_i)   evaluated at X = x
              (and 0 for any v that disagrees with x)
@@ -101,108 +115,103 @@ Evidence is conditioned on **after** the intervention, in the same world:
 
     P(Q=q | do(X=x), E=e) = Σ_h P_x(q, e, h) / P_x(e)
 
-- **P_x(e) = 0** raises `ValueError`, as in section 2.
+- **P_x(e) = 0** raises `ValueError`, as in §2.
 - **Ancestors of X are unaffected**: P(A | do(X=x)) = P(A) for any A that is
   not a descendant of X. This is a valid query and is answered.
 - **Roots**: if X has no parents, P(Q | do(X=x), e) = P(Q | X=x, e).
 - X must not overlap Q or E (`ValueError`); every state must exist.
 
-**Why no do-calculus engine is needed.** The three rules of do-calculus and
-the ID algorithm decide whether a causal effect can be computed *from
-observational data when some variables are hidden*. In a bayesq model every
-variable and every CPT is known, so every interventional query is identified
-and the truncated factorisation computes it exactly. Do-calculus would only
-re-derive the same number by a longer route. If hidden variables are added
-later, identification becomes necessary and gets its own section.
+**Why no do-calculus engine is needed.** The rules of do-calculus and the ID
+algorithm decide whether a causal effect can be computed *from observational
+data when some variables are hidden*. In a bayesq network every variable and
+every CPT is known, so every interventional query is identified and the
+truncated factorisation computes it exactly.
 
 **Differences from pgmpy `CausalInference.query`**, both checked in tests:
 
-1. pgmpy rejects querying an ancestor of the intervention ("Invalid causal
-   query"); bayesq answers it (it is the unchanged marginal).
+1. pgmpy rejects querying an ancestor of the intervention; bayesq answers it.
 2. With evidence and a do-variable that has parents Z, pgmpy computes
    Σ_z P(Q | x, z) · P(z | e), which drops e from the first term and
    conditions z on e in the pre-intervention world. That is not
-   P(Q | do(x), e) in general. bayesq follows the definition above and agrees
-   with brute-force enumeration of P_x. Without evidence the two agree.
+   P(Q | do(x), e) in general. Without evidence the two agree.
 
-Tests: `test_causal.py` (against brute force of the truncated product, the
+Tests: `test_causal.py` (brute force of the truncated product, the
 hand-computed kidney-stone example, the adjustment formula, the properties
 above, and pgmpy where pgmpy is correct).
 
-## 3a. Most likely assignment
+## 3a. Predictions: the most likely state
 
-`result.map()` on the result of any query (observational or
-interventional) returns a dict giving, for each queried variable, its state
-in the single most probable **joint** assignment:
+`net.predict(Q, e, do=...)` returns, for a single name, its state in
 
     argmax_q P(Q=q | do(X=x), E=e)
 
-Variables not in Q are summed out first (this is "marginal MAP" over Q; it
-equals the most probable explanation when Q is every variable not in E or X).
-The joint argmax can differ from taking each variable's own most likely
-state. Ties go to the first assignment in the order of Q and of each
-variable's states. Matches pgmpy `VariableElimination.map_query` whenever the
-maximum is unique.
+and for a list of names a dict with the **joint** argmax. Variables not in Q
+are summed out first ("marginal MAP" over Q). The joint argmax can differ from
+each variable's own most likely state. Ties go to the first assignment in the
+order of Q and of each variable's states. Matches pgmpy
+`VariableElimination.map_query` whenever the maximum is unique.
 
-Tests: `test_named.py` (against brute force, pgmpy, and a hand-made case where
-the joint and per-variable answers differ).
+## 3b. Batches
+
+`predict` and `predict_proba` also take a **list of evidence dicts**, or a
+pandas DataFrame (anything with `to_dict('records')`), and return a list with
+one answer per row, each computed as for a single dict. In each row the
+target variables' own entries and `None`/NaN entries are dropped, so a test
+set with the target column filled in can be passed as it is.
+
+Tests for §3a-3b: `test_named.py` (brute force, pgmpy, a hand-made case where
+the joint and per-variable answers differ, batches against single calls).
 
 ## 4. Counterfactuals (not supported)
 
-Counterfactuals ("would the grass be wet had it not rained, given that it
-did rain and the grass is wet?") are not determined by CPTs: two models with
-identical CPTs can give different counterfactual answers (Pearl 2009, §1.4.4).
-They need structural equations or response-function assumptions. bayesq does
-not offer them until a model can carry that information; it does not
-approximate them.
+Counterfactuals ("would the grass be wet had it not rained, given that it did
+rain and the grass is wet?") are not determined by CPTs: two networks with
+identical CPTs can give different counterfactual answers (Pearl 2009,
+§1.4.4). They need structural equations or response-function assumptions.
+They are on the backlog, not approximated.
 
 ## 5. d-separation
 
-`model.d_separated(X, Y, given=Z)` → `bool`
+`net.d_separated(X, Y, given=Z)` → `bool`
 
 True exactly when every path between a node in X and a node in Y is blocked
-by Z in the model's graph (Pearl 1988; Koller & Friedman 2009, Def. 3.7),
-computed with the reachability algorithm (Koller & Friedman, Alg. 3.1).
+by Z in the graph (Pearl 1988; Koller & Friedman 2009, Def. 3.7), computed
+with the reachability algorithm (Koller & Friedman, Alg. 3.1).
 
-- It is a property of the **graph**, which is why it is not called
-  `independent`. If it returns True, X ⊥ Y | Z in every distribution with
-  these parents, including this model's. If it returns False, X and Y are
-  dependent given Z for almost all CPTs, but particular CPT values can still
-  make them independent.
-- X, Y and Z must be disjoint and non-empty except Z (`ValueError`).
+- It is a property of the **graph**. If True, X ⊥ Y | Z in every
+  distribution with these parents. If False, X and Y are dependent given Z
+  for almost all CPTs, but particular CPT values can still make them
+  independent.
+- X, Y and Z must be disjoint and X, Y non-empty (`ValueError`).
 
-Tests: `test_dseparation.py` (against `networkx.is_d_separator`, textbook
-chain/fork/collider cases, and a check that d-separation implies numerical
-independence in the brute-force joint).
+Tests: `test_dseparation.py` (`networkx.is_d_separator`, textbook
+chain/fork/collider cases, and d-separation implying numerical independence
+in the brute-force joint).
 
 ## 6. Probability strings
 
-`model.P("...")` evaluates a query written in Bayes notation:
+`net.P("...")` evaluates a query written in Bayes notation:
 
-    P   := ['P('] query ['|' cond (',' cond)*] [')']
+    P     := ['P('] query ['|' cond (',' cond)*] [')']
     query := item (',' item)*
     item  := name | name '=' state
     cond  := name '=' state | 'do(' name '=' state (',' name '=' state)* ')'
 
 - If **every** query item has a state, the result is that probability, a
-  `float`: `P("Rain=yes | GrassWet=wet")` is P(Rain=yes | GrassWet=wet).
-- If **no** query item has a state, the result is the distribution, a
-  `Factor`: `P("Rain | GrassWet=wet")`.
+  `float`. If **none** has, the result is the `Distribution`.
 - Mixing the two, or a condition without a state, is a `ValueError`.
-- Each part is split at the **first** `=`, and names and states are matched
-  after trimming spaces. A state is matched by its `str()`, so states
-  `0, 1` are written `X=1`. Names and states used in strings must not contain
-  `,`, `|`, `(` or `)`, and names must not contain `=`; use `when()` for
-  those.
-- `P(s)` gives the same number as the equivalent `when(...).do(...).then()`
-  call; all argument checks of sections 2-3 apply.
+- Each part is split at the **first** `=`, names and states are trimmed, and
+  a state is matched by its `str()`. Names and states used in strings must not
+  contain `,`, `|`, `(` or `)`, and names must not contain `=`; use
+  `predict_proba` for those.
+- `P(s)` equals the matching `predict_proba` call; its argument checks apply.
 
 Tests: `test_named.py`.
 
 ## 7. BIF files
 
-`BayesModel.read_bif(path)` (`.gz` allowed) and `BayesModel.parse_bif(text)`
-read the Bayesian Interchange Format used by the bnlearn repository:
+`BayesNet.read_bif(path)` (`.gz` allowed) and `BayesNet.parse_bif(text)` read
+the Bayesian Interchange Format of the bnlearn repository:
 
 - `variable NAME { type discrete [ k ] { s1, ..., sk }; }` gives the states
   in order; `property` lines and the `network` block are ignored;
@@ -215,6 +224,86 @@ read the Bayesian Interchange Format used by the bnlearn repository:
 than guessed: no bundled bnlearn file uses them, so there is nothing to check
 their column order against.
 
-States are kept as strings and parents keep their order. Tests:
-`test_bif.py` (every bnlearn network bundled with pgmpy, 24 files, against
+Tests: `test_bif.py` (all 24 bnlearn networks bundled with pgmpy, against
 pgmpy's reader: same variables, states, parents and CPT values).
+
+## 8. Learning CPTs from data
+
+`net.fit(rows, pseudo_count=0)` sets every variable's CPT from complete data
+and returns `net`. `rows` is a list of dicts or a DataFrame.
+
+    P(X=x | pa=u) = (N(x, u) + α) / (N(u) + k·α)
+
+N counts rows, k is X's number of states and α = `pseudo_count` ≥ 0. α = 0 is
+maximum likelihood; α = 1 is the K2 prior; any α is a symmetric Dirichlet
+prior. A parent combination with N(u) + k·α = 0 (never seen, α = 0) gets the
+uniform distribution 1/k, as in pgmpy.
+
+- **States.** Declared `states` are used as given; a value outside them is a
+  `ValueError`. Otherwise the states are the distinct values in the data,
+  sorted (numbers numerically, strings alphabetically). Values must be `str`
+  or `int`; a variable mixing the two, or with bools or floats, is a
+  `ValueError`.
+- **Complete data.** Every row needs a value for every variable; `None` or
+  NaN is a `ValueError` (learning with missing values needs EM, not done).
+  Columns that are not variables are ignored. No rows is a `ValueError`.
+- `fit` replaces every CPT, including ones given in the spec.
+
+Tests: `test_fit.py` (hand counts, pgmpy `MaximumLikelihoodEstimator` for
+α = 0 and `BayesianEstimator` with K2 and Dirichlet priors for α > 0).
+
+## 9. Explanations: Shapley values in bits
+
+`net.explain("T=t", evidence, do=...)` splits the change in belief in T=t,
+from before the evidence to after it, among the evidence items.
+
+The belief is measured as log-odds in bits (I. J. Good's *weight of
+evidence*):
+
+    v(S) = log2 [ P(T=t | e_S, do) / (1 - P(T=t | e_S, do)) ]
+
+for each subset S of the evidence items. Item i's contribution is its
+**Shapley value** (Shapley 1953):
+
+    φ_i = Σ_{S ⊆ N \ {i}}  |S|! (n - |S| - 1)! / n!  ·  [ v(S ∪ {i}) - v(S) ]
+
+equivalently, i's average marginal contribution over all n! orders of adding
+the evidence. Properties, each tested:
+
+- **Efficiency**: Σ_i φ_i = v(N) - v(∅), the total change in log-odds.
+- **Order-free**: the result does not depend on the order of `evidence`.
+- **Naive Bayes**: if T is binary and each evidence variable's only parent is
+  T (and nothing else connects them), then φ_i is exactly that item's
+  log-likelihood ratio log2 [P(e_i | t) / P(e_i | not t)].
+- **Null item**: evidence on a variable d-separated from T given the other
+  evidence, in every subset, gets 0.
+
+**Defined when** 0 < P(T=t | evidence, do) < 1; then every subset's
+probability is strictly between 0 and 1 too. Otherwise `ValueError` (a
+certain belief has infinite log-odds). T must not be in the evidence or `do`.
+Exact computation needs 2^n queries, so n ≤ 12 evidence items.
+
+**Result.** An `Explanation` with `prior` P(T=t | do), `posterior`
+P(T=t | evidence, do), `total_bits` v(N) - v(∅), and `contributions`, a dict
+from each evidence variable to its bits, largest absolute value first. It
+prints as one sentence per line.
+
+Tests: `test_explain.py` (the permutation formula computed with brute-force
+queries, and the four properties).
+
+## 10. What to observe next
+
+`net.rank_observations(T, evidence, do=..., candidates=None)` ranks the
+unobserved variables by how much observing each would tell about T: the
+**expected information gain**, i.e. the conditional mutual information in bits
+
+    IG(V) = I(T; V | e, do) = Σ_{t,v} P(t, v | e, do) log2 [ P(t, v | e, do) / (P(t | e, do) P(v | e, do)) ]
+          = H(T | e, do) - Σ_v P(v | e, do) H(T | e, v, do)
+
+It returns a list of `(variable, bits)`, highest first; gains equal to 12
+decimal places count as ties and keep definition order. Candidates default to every variable other than T, the evidence and
+the `do` variables. Each IG is ≥ 0 and ≤ H(T | e, do); a candidate
+d-separated from T given the evidence gets 0.
+
+Tests: `test_explain.py` (brute-force mutual information from the joint, the
+bounds, and the d-separation property).

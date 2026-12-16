@@ -1,4 +1,4 @@
-"""SEMANTICS.md §1 (states, cpt), §3a (map) and §6 (probability strings)."""
+"""SEMANTICS.md §1 (states, cpt), §3a-3b (predict, batches) and §6 (P strings)."""
 import itertools
 import warnings
 
@@ -6,92 +6,87 @@ import numpy as np
 import pytest
 from conftest import brute_query, random_query, random_specs
 
-from bayesq import BayesModel, Factor
+from bayesq import BayesNet, Distribution
 
 with warnings.catch_warnings():
     warnings.simplefilter('ignore')
+    import pandas as pd
     from pgmpy.factors.discrete import TabularCPD
     from pgmpy.inference import VariableElimination
     from pgmpy.models import DiscreteBayesianNetwork
+    from test_pgmpy_parity import to_pgmpy
 
-WATER = [
-    {'variable': 'Rain', 'states': ['no', 'yes'], 'cpt': {'yes': 0.2}},
-    {'variable': 'Sprinkler', 'states': ['off', 'on'], 'evidences': ['Rain'],
-     'cpt': {'no': {'on': 0.01}, 'yes': {'on': 0.4}}},
-    {'variable': 'GrassWet', 'states': ['dry', 'wet'], 'evidences': ['Rain', 'Sprinkler'],
-     'cpt': {('no', 'off'): {'wet': 0.1}, ('no', 'on'): {'wet': 0.9},
-             ('yes', 'off'): {'wet': 0.9}, ('yes', 'on'): {'wet': 0.99}}},
-]
+WATER = {
+    'Rain': {'states': ['no', 'yes'], 'cpt': {'yes': 0.2}},
+    'Sprinkler': {'states': ['off', 'on'], 'parents': 'Rain',
+                  'cpt': {'no': {'on': 0.01}, 'yes': {'on': 0.4}}},
+    'GrassWet': {'states': ['dry', 'wet'], 'parents': ['Rain', 'Sprinkler'],
+                 'cpt': {('no', 'off'): {'wet': 0.1}, ('no', 'on'): {'wet': 0.9},
+                         ('yes', 'off'): {'wet': 0.9}, ('yes', 'on'): {'wet': 0.99}}},
+}
 
-# The same model by index, as in examples/01_water.py.
-WATER_BY_INDEX = [
-    {'variable': 'Rain', 'values': [[0.8], [0.2]]},
-    {'variable': 'Sprinkler', 'values': [[0.99, 0.6], [0.01, 0.4]], 'evidences': ['Rain']},
-    {'variable': 'GrassWet', 'values': [[0.9, 0.1, 0.1, 0.01], [0.1, 0.9, 0.9, 0.99]],
-     'evidences': ['Rain', 'Sprinkler']},
-]
+# The same network by index.
+WATER_BY_INDEX = {
+    'Rain': {'values': [[0.8], [0.2]]},
+    'Sprinkler': {'parents': ['Rain'], 'values': [[0.99, 0.6], [0.01, 0.4]]},
+    'GrassWet': {'parents': ['Rain', 'Sprinkler'], 'values': [[0.9, 0.1, 0.1, 0.01], [0.1, 0.9, 0.9, 0.99]]},
+}
 
 
 @pytest.fixture
 def water():
-    return BayesModel.given(WATER)
+    return BayesNet(WATER)
 
 
 def name_states(rng, specs):
     """Give every variable random distinct string states."""
-    named = []
-    for s in specs:
-        k = len(s['values'])
-        states = [f"s{int(i)}" for i in rng.permutation(10)[:k]]
-        named.append({**s, 'states': states})
-    return named
+    return {v: {**s, 'states': [f"s{int(i)}" for i in rng.permutation(10)[:len(s['values'])]]}
+            for v, s in specs.items()}
 
 
 # §1 states
 
 def test_named_states_give_same_numbers_as_indices(water):
-    by_index = BayesModel.given(WATER_BY_INDEX)
-    np.testing.assert_allclose(water.when('GrassWet', {'Rain': 'yes'}).then().cpd.values,
-                               by_index.when('GrassWet', {'Rain': 1}).then().cpd.values)
+    np.testing.assert_allclose(water.predict_proba('GrassWet', {'Rain': 'yes'}).values,
+                               BayesNet(WATER_BY_INDEX).predict_proba('GrassWet', {'Rain': 1}).values)
 
 
 def test_named_results_use_names(water):
-    result = water.when('GrassWet', {'Rain': 'yes'}).then()
-    assert result.cpd.state_names == {'GrassWet': ['dry', 'wet']}
-    assert result.cpd.get_value(GrassWet='wet') == pytest.approx(0.936)
-    assert str(result).startswith('P(GrassWet | Rain=yes)')
-    assert 'GrassWet(wet)' in str(result.cpd)
+    d = water.predict_proba('GrassWet', {'Rain': 'yes'})
+    assert d.state_names == {'GrassWet': ['dry', 'wet']}
+    assert d['wet'] == d.get_value(GrassWet='wet') == pytest.approx(0.936)
+    assert 'P(GrassWet | Rain=yes)' in repr(d)
+    assert 'GrassWet(wet)' in str(d)
 
 
 def test_named_do(water):
-    result = water.when('GrassWet').do({'Sprinkler': 'on'}).then()
-    assert result.cpd.get_value(GrassWet='wet') == pytest.approx(0.8 * 0.9 + 0.2 * 0.99)
-    assert str(result).startswith('P(GrassWet | do(Sprinkler=on))')
+    d = water.predict_proba('GrassWet', do={'Sprinkler': 'on'})
+    assert d['wet'] == pytest.approx(0.8 * 0.9 + 0.2 * 0.99)
+    assert 'P(GrassWet | do(Sprinkler=on))' in repr(d)
 
 
 def test_index_is_not_a_named_state(water):
     with pytest.raises(ValueError, match=r"Rain=1 is not a state of Rain; its states are \['no', 'yes'\]"):
-        water.when('GrassWet', {'Rain': 1})
+        water.predict_proba('GrassWet', {'Rain': 1})
     with pytest.raises(ValueError, match='not a state'):
-        water.when('GrassWet').do({'Sprinkler': 0})
+        water.predict_proba('GrassWet', do={'Sprinkler': 0})
 
 
 def test_float_and_bool_are_not_int_states():
-    m = BayesModel.given(WATER_BY_INDEX)
+    net = BayesNet(WATER_BY_INDEX)
     for bad in (1.0, True):
         with pytest.raises(ValueError, match='not a state'):
-            m.when('GrassWet', {'Rain': bad})
+            net.predict_proba('GrassWet', {'Rain': bad})
 
 
 def test_numpy_int_is_an_int_state():
-    m = BayesModel.given(WATER_BY_INDEX)
-    assert m.when('GrassWet', {'Rain': np.int64(1)}).then().cpd.values[1] == pytest.approx(0.936)
+    assert BayesNet(WATER_BY_INDEX).predict_proba('GrassWet', {'Rain': np.int64(1)})[1] == pytest.approx(0.936)
 
 
 def test_int_states_can_be_any_ints():
-    m = BayesModel.given([{'variable': 'Dice', 'states': [1, 2, 3], 'values': [[0.5], [0.3], [0.2]]}])
-    assert m.when('Dice').then().cpd.get_value(Dice=3) == pytest.approx(0.2)
-    assert m.P('Dice=3') == pytest.approx(0.2)
+    net = BayesNet({'Dice': {'states': [1, 2, 3], 'values': [[0.5], [0.3], [0.2]]}})
+    assert net.predict_proba('Dice')[3] == pytest.approx(0.2)
+    assert net.P('Dice=3') == pytest.approx(0.2)
 
 
 @pytest.mark.parametrize('states, match', [
@@ -103,7 +98,7 @@ def test_int_states_can_be_any_ints():
 ])
 def test_invalid_states(states, match):
     with pytest.raises(ValueError, match=match):
-        BayesModel.given([{'variable': 'A', 'states': states, 'values': [[0.5], [0.5]]}])
+        BayesNet({'A': {'states': states, 'values': [[0.5], [0.5]]}})
 
 
 @pytest.mark.parametrize('seed', range(80))
@@ -111,20 +106,20 @@ def test_random_named_networks_match_pgmpy(seed):
     rng = np.random.default_rng(30000 + seed)
     specs, names, cards = random_specs(rng)
     named = name_states(rng, specs)
-    states = {s['variable']: s['states'] for s in named}
-    model = BayesModel.given(named)
-    theirs = DiscreteBayesianNetwork([(p, s['variable']) for s in named for p in s.get('evidences', [])])
+    states = {v: s['states'] for v, s in named.items()}
+    net = BayesNet(named)
+    theirs = DiscreteBayesianNetwork([(p, v) for v, s in named.items() for p in s['parents']])
     theirs.add_nodes_from(states)
-    for s in named:
-        parents = s.get('evidences', [])
-        theirs.add_cpds(TabularCPD(s['variable'], cards[s['variable']], s['values'],
+    for v, s in named.items():
+        parents = s['parents']
+        theirs.add_cpds(TabularCPD(v, cards[v], s['values'],
                                    evidence=parents or None, evidence_card=[cards[p] for p in parents] or None,
-                                   state_names={v: states[v] for v in [s['variable'], *parents]}))
+                                   state_names={u: states[u] for u in [v, *parents]}))
     engine = VariableElimination(theirs)
     for _ in range(4):
         q, ev, _ = random_query(rng, names, cards)
         named_ev = {v: states[v][i] for v, i in ev.items()}
-        a = model.when(q, named_ev).then().cpd
+        a = net.predict_proba(q, named_ev)
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             b = engine.query(q, evidence=named_ev or None, show_progress=False)
@@ -136,50 +131,49 @@ def test_random_named_networks_match_pgmpy(seed):
 # §1 cpt
 
 def test_cpt_equals_values(water):
-    by_index = BayesModel.given(WATER_BY_INDEX)
+    by_index = BayesNet(WATER_BY_INDEX)
     for q, ev, ev_i in [('Rain', {'GrassWet': 'wet'}, {'GrassWet': 1}),
                         ('Sprinkler', {'GrassWet': 'wet', 'Rain': 'no'}, {'GrassWet': 1, 'Rain': 0})]:
-        np.testing.assert_allclose(water.when(q, ev).then().cpd.values,
-                                   by_index.when(q, ev_i).then().cpd.values, atol=1e-12)
+        np.testing.assert_allclose(water.predict_proba(q, ev).values, by_index.predict_proba(q, ev_i).values,
+                                   atol=1e-12)
 
 
 @pytest.mark.parametrize('seed', range(60))
 def test_cpt_round_trip(seed):
-    """Writing a random `values` table as `cpt` gives the same model."""
+    """Writing a random `values` table as `cpt` gives the same network."""
     rng = np.random.default_rng(31000 + seed)
     specs, names, cards = random_specs(rng)
     named = name_states(rng, specs)
-    states = {s['variable']: s['states'] for s in named}
-    as_cpt = []
-    for s in named:
-        parents = s.get('evidences', [])
+    states = {v: s['states'] for v, s in named.items()}
+    as_cpt = {}
+    for v, s in named.items():
+        parents = s['parents']
         table = np.asarray(s['values'])
-        rest = {k: v for k, v in s.items() if k != 'values'}
+        rest = {'parents': parents, 'states': s['states']}
         if not parents:
-            as_cpt.append({**rest, 'cpt': dict(zip(s['states'], table[:, 0]))})
+            as_cpt[v] = {**rest, 'cpt': dict(zip(s['states'], table[:, 0]))}
             continue
-        combos = itertools.product(*[states[p] for p in parents])
         cpt = {}
-        for col, combo in enumerate(combos):
+        for col, combo in enumerate(itertools.product(*[states[p] for p in parents])):
             dist = dict(zip(s['states'], table[:, col]))
             if rng.random() < 0.5:
                 del dist[s['states'][int(rng.integers(len(s['states'])))]]  # leave one out
             key = combo[0] if len(parents) == 1 and rng.random() < 0.5 else combo
-            cpt[key] = dist if rng.random() < 0.7 else [table[i, col] for i in range(len(s['states']))]
-        as_cpt.append({**rest, 'cpt': cpt})
-    a, b = BayesModel.given(named), BayesModel.given(as_cpt)
+            cpt[key] = dist if rng.random() < 0.7 else list(table[:, col])
+        as_cpt[v] = {**rest, 'cpt': cpt}
+    a, b = BayesNet(named), BayesNet(as_cpt)
     for _ in range(3):
         q, ev, _ = random_query(rng, names, cards)
         named_ev = {v: states[v][i] for v, i in ev.items()}
-        np.testing.assert_allclose(a.when(q, named_ev).then().cpd.values,
-                                   b.when(q, named_ev).then().cpd.values, atol=1e-12)
+        np.testing.assert_allclose(a.predict_proba(q, named_ev).values, b.predict_proba(q, named_ev).values,
+                                   atol=1e-12)
 
 
-def _cpt_model(cpt, states=('no', 'yes'), parents=None, parent_states=('lo', 'hi')):
-    specs = [{'variable': 'A', 'states': list(states), 'cpt': cpt, **({'evidences': ['B']} if parents else {})}]
+def _cpt_net(cpt, parents=False):
+    spec = {'A': {'states': ['no', 'yes'], 'cpt': cpt, 'parents': ['B'] if parents else []}}
     if parents:
-        specs.append({'variable': 'B', 'states': list(parent_states), 'cpt': [0.5, 0.5]})
-    return BayesModel.given(specs)
+        spec['B'] = {'states': ['lo', 'hi'], 'cpt': [0.5, 0.5]}
+    return BayesNet(spec)
 
 
 @pytest.mark.parametrize('cpt, match', [
@@ -192,7 +186,7 @@ def _cpt_model(cpt, states=('no', 'yes'), parents=None, parent_states=('lo', 'hi
 ])
 def test_invalid_root_cpt(cpt, match):
     with pytest.raises(ValueError, match=match):
-        _cpt_model(cpt)
+        _cpt_net(cpt)
 
 
 @pytest.mark.parametrize('cpt, match', [
@@ -204,54 +198,53 @@ def test_invalid_root_cpt(cpt, match):
 ])
 def test_invalid_child_cpt(cpt, match):
     with pytest.raises(ValueError, match=match):
-        _cpt_model(cpt, parents=True)
+        _cpt_net(cpt, parents=True)
 
 
 def test_values_and_cpt_together():
-    with pytest.raises(ValueError, match='exactly one'):
-        BayesModel.given([{'variable': 'A', 'values': [[0.5], [0.5]], 'cpt': [0.5, 0.5]}])
-    with pytest.raises(ValueError, match='exactly one'):
-        BayesModel.given([{'variable': 'A'}])
+    with pytest.raises(ValueError, match='not both'):
+        BayesNet({'A': {'values': [[0.5], [0.5]], 'cpt': [0.5, 0.5]}})
 
 
 def test_cpt_without_states_uses_indices():
-    m = BayesModel.given([{'variable': 'A', 'values': [[0.5], [0.5]]},
-                          {'variable': 'B', 'evidences': ['A'], 'cpt': {0: [0.9, 0.1], 1: {1: 0.7}}}])
-    assert m.P('B=1 | A=1') == pytest.approx(0.7)
+    net = BayesNet({'A': {'values': [[0.5], [0.5]]}, 'B': {'parents': 'A', 'cpt': {0: [0.9, 0.1], 1: {1: 0.7}}}})
+    assert net.P('B=1 | A=1') == pytest.approx(0.7)
 
 
 def test_left_out_state_rounding():
-    m = _cpt_model({'yes': 0.1 + 0.2, 'no': 0.7})  # one of each: sum is 1.0000000000000002
-    assert m.P('A=yes') == pytest.approx(0.3)
-    m = BayesModel.given([{'variable': 'A', 'states': ['a', 'b', 'c'], 'cpt': {'a': 0.1 + 0.2, 'b': 0.7}}])
-    assert m.P('A=c') == 0.0
+    assert _cpt_net({'yes': 0.1 + 0.2, 'no': 0.7}).P('A=yes') == pytest.approx(0.3)
+    net = BayesNet({'A': {'states': ['a', 'b', 'c'], 'cpt': {'a': 0.1 + 0.2, 'b': 0.7}}})
+    assert net.P('A=c') == 0.0
+
+
+def test_structure_shorthand():
+    net = BayesNet({'A': [], 'B': 'A', 'C': ['A', 'B']})
+    assert net.parents == {'A': [], 'B': ['A'], 'C': ['A', 'B']}
 
 
 # §6 probability strings
 
 def test_p_point_value(water):
-    assert water.P('Rain=yes | GrassWet=wet') == pytest.approx(
-        water.when('Rain', {'GrassWet': 'wet'}).then().cpd.get_value(Rain='yes'))
+    assert water.P('Rain=yes | GrassWet=wet') == pytest.approx(water.predict_proba('Rain', {'GrassWet': 'wet'})['yes'])
     assert isinstance(water.P('Rain=yes'), float)
 
 
 def test_p_distribution(water):
-    f = water.P('Sprinkler | GrassWet=wet, Rain=no')
-    assert isinstance(f, Factor)
-    np.testing.assert_allclose(f.values, water.when('Sprinkler', {'GrassWet': 'wet', 'Rain': 'no'}).then().cpd.values)
+    d = water.P('Sprinkler | GrassWet=wet, Rain=no')
+    assert isinstance(d, Distribution)
+    np.testing.assert_allclose(d.values, water.predict_proba('Sprinkler', {'GrassWet': 'wet', 'Rain': 'no'}).values)
 
 
 def test_p_joint_point_value(water):
-    joint = water.when(['Rain', 'Sprinkler'], {'GrassWet': 'wet'}).then().cpd
-    assert water.P('Rain=yes, Sprinkler=off | GrassWet=wet') == pytest.approx(
-        joint.get_value(Rain='yes', Sprinkler='off'))
+    joint = water.predict_proba(['Rain', 'Sprinkler'], {'GrassWet': 'wet'})
+    assert water.P('Rain=yes, Sprinkler=off | GrassWet=wet') == pytest.approx(joint['yes', 'off'])
 
 
 def test_p_do(water):
     assert water.P('GrassWet=wet | do(Sprinkler=on)') == pytest.approx(0.8 * 0.9 + 0.2 * 0.99)
     assert water.P('GrassWet=wet | do(Sprinkler=on, Rain=no)') == pytest.approx(0.9)
     assert water.P('Rain=yes | do(Sprinkler=on), GrassWet=wet') == pytest.approx(
-        water.when('Rain', {'GrassWet': 'wet'}).do({'Sprinkler': 'on'}).then().cpd.get_value(Rain='yes'))
+        water.predict_proba('Rain', {'GrassWet': 'wet'}, do={'Sprinkler': 'on'})['yes'])
 
 
 def test_p_wrapper_and_spaces(water):
@@ -259,13 +252,12 @@ def test_p_wrapper_and_spaces(water):
 
 
 def test_p_index_states():
-    m = BayesModel.given(WATER_BY_INDEX)
-    assert m.P('GrassWet=1 | Rain=1') == pytest.approx(0.936)
+    assert BayesNet(WATER_BY_INDEX).P('GrassWet=1 | Rain=1') == pytest.approx(0.936)
 
 
 def test_p_state_containing_equals_sign():
-    m = BayesModel.given([{'variable': 'Age', 'states': ['<7.5', '>=7.5'], 'cpt': [0.4, 0.6]}])
-    assert m.P('Age=>=7.5') == pytest.approx(0.6)
+    net = BayesNet({'Age': {'states': ['<7.5', '>=7.5'], 'cpt': [0.4, 0.6]}})
+    assert net.P('Age=>=7.5') == pytest.approx(0.6)
 
 
 @pytest.mark.parametrize('text, match', [
@@ -289,7 +281,7 @@ def test_p_errors(water, text, match):
 def test_p_matches_brute_force(seed):
     rng = np.random.default_rng(32000 + seed)
     specs, names, cards = random_specs(rng, n_min=3)
-    model = BayesModel.given(specs)
+    net = BayesNet(specs)
     q, ev, rest = random_query(rng, names, cards)
     do = {v: int(rng.integers(cards[v])) for v in rest[:1]}
     expected = brute_query(specs, q, ev, do)
@@ -298,41 +290,36 @@ def test_p_matches_brute_force(seed):
     text = ', '.join(f'{v}={assign[v]}' for v in q) + (' | ' + ', '.join(conds) if conds else '')
     if expected is None:
         with pytest.raises(ValueError, match='impossible'):
-            model.P(text)
+            net.P(text)
         return
-    assert model.P(text) == pytest.approx(expected[tuple(assign[v] for v in q)], abs=1e-12)
+    assert net.P(text) == pytest.approx(expected[tuple(assign[v] for v in q)], abs=1e-12)
 
 
-# §3a map
+# §3a predict
 
-def test_map_joint_differs_from_marginals():
-    # P(A, B): (0,0)=0.35 (0,1)=0.05 (1,0)=0.3 (1,1)=0.3. Marginally A=1 (0.6) and
+def test_predict_joint_differs_from_marginals():
+    # P(A, B): (0,0)=0.35 (0,1)=0.05 (1,0)=0.3 (1,1)=0.3. Alone, A=1 (0.6) and
     # B=0 (0.65) are most likely; jointly (0, 0) is.
-    m = BayesModel.given([
-        {'variable': 'A', 'values': [[0.4], [0.6]]},
-        {'variable': 'B', 'values': [[0.875, 0.5], [0.125, 0.5]], 'evidences': ['A']},
-    ])
-    assert m.when(['A', 'B']).then().map() == {'A': 0, 'B': 0}
-    assert m.when('A').then().map() == {'A': 1}
-    assert m.when('B').then().map() == {'B': 0}
+    net = BayesNet({'A': {'values': [[0.4], [0.6]]}, 'B': {'parents': 'A', 'values': [[0.875, 0.5], [0.125, 0.5]]}})
+    assert net.predict(['A', 'B']) == {'A': 0, 'B': 0}
+    assert net.predict('A') == 1
+    assert net.predict('B') == 0
 
 
-def test_map_ties_go_to_first():
-    m = BayesModel.given([{'variable': 'A', 'states': ['x', 'y'], 'cpt': [0.5, 0.5]}])
-    assert m.when('A').then().map() == {'A': 'x'}
+def test_predict_ties_go_to_first():
+    assert BayesNet({'A': {'states': ['x', 'y'], 'cpt': [0.5, 0.5]}}).predict('A') == 'x'
 
 
-def test_map_named_and_do(water):
-    assert water.when('Rain', {'GrassWet': 'wet'}).then().map() == {'Rain': 'yes'}
-    assert water.when('GrassWet').do({'Sprinkler': 'on'}).then().map() == {'GrassWet': 'wet'}
+def test_predict_named_and_do(water):
+    assert water.predict('Rain', {'GrassWet': 'wet'}) == 'yes'
+    assert water.predict('GrassWet', do={'Sprinkler': 'on'}) == 'wet'
 
 
 @pytest.mark.parametrize('seed', range(80))
-def test_map_matches_brute_force_and_pgmpy(seed):
+def test_predict_matches_brute_force_and_pgmpy(seed):
     rng = np.random.default_rng(33000 + seed)
     specs, names, cards = random_specs(rng)
-    model = BayesModel.given(specs)
-    from test_pgmpy_parity import to_pgmpy
+    net = BayesNet(specs)
     engine = to_pgmpy(specs)
     for _ in range(3):
         q, ev, _ = random_query(rng, names, cards)
@@ -340,9 +327,32 @@ def test_map_matches_brute_force_and_pgmpy(seed):
         flat = np.sort(expected.ravel())
         if len(flat) > 1 and flat[-1] - flat[-2] < 1e-9:
             continue  # tie: pgmpy's order may differ
-        best = dict(zip(q, np.unravel_index(np.argmax(expected), expected.shape)))
-        ours = model.when(q, ev).then().map()
+        best = dict(zip(q, (int(i) for i in np.unravel_index(np.argmax(expected), expected.shape))))
+        ours = net.predict(q, ev)
         assert ours == best
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             assert ours == engine.map_query(q, evidence=ev or None, show_progress=False)
+        if len(q) == 1:
+            assert net.predict(q[0], ev) == best[q[0]]
+
+
+# §3b batches
+
+def test_batch_equals_single_calls(water):
+    rows = [{'GrassWet': 'wet'}, {'GrassWet': 'dry', 'Sprinkler': 'on'}, {}]
+    assert water.predict('Rain', rows) == [water.predict('Rain', r) for r in rows]
+    probs = water.predict_proba('Rain', rows)
+    assert [d.values.tolist() for d in probs] == [water.predict_proba('Rain', r).values.tolist() for r in rows]
+
+
+def test_batch_drops_target_and_missing(water):
+    rows = [{'Rain': 'no', 'GrassWet': 'wet', 'Sprinkler': None}, {'Rain': 'yes', 'GrassWet': float('nan')}]
+    assert water.predict('Rain', rows) == [water.predict('Rain', {'GrassWet': 'wet'}), water.predict('Rain')]
+
+
+def test_batch_from_dataframe(water):
+    df = pd.DataFrame({'Rain': ['no', 'yes'], 'GrassWet': ['wet', 'dry'], 'Sprinkler': ['off', None]})
+    assert water.predict('Rain', df) == [water.predict('Rain', {'GrassWet': 'wet', 'Sprinkler': 'off'}),
+                                         water.predict('Rain', {'GrassWet': 'dry'})]
+    assert water.predict(['Rain', 'Sprinkler'], df)[1] == water.predict(['Rain', 'Sprinkler'], {'GrassWet': 'dry'})

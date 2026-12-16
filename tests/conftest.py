@@ -11,11 +11,13 @@ import numpy as np
 
 
 def random_specs(rng, n_min=2, n_max=7, max_card=3, max_parents=3, zero_prob=0.0):
-    """A random model spec for BayesModel.given, plus its variable order."""
+    """A random spec for BayesNet: {name: {'parents', 'values'}}, plus the
+    variables in topological order and their cardinalities. The dict is in a
+    random order, since definition order must not matter."""
     n = int(rng.integers(n_min, n_max + 1))
     names = [f"V{i}" for i in range(n)]
     cards = {v: int(rng.integers(2, max_card + 1)) for v in names}
-    specs = []
+    specs = {}
     for i, v in enumerate(names):
         k = int(rng.integers(0, min(i, max_parents) + 1))
         parents = sorted(rng.choice(names[:i], size=k, replace=False).tolist(), key=names.index) if k else []
@@ -27,26 +29,23 @@ def random_specs(rng, n_min=2, n_max=7, max_card=3, max_parents=3, zero_prob=0.0
                 if rng.random() < zero_prob:
                     values[:, c] = 0.0
                     values[int(rng.integers(cards[v])), c] = 1.0
-        spec = {'variable': v, 'values': values.tolist()}
-        if parents:
-            spec['evidences'] = parents
-        specs.append(spec)
-    order = rng.permutation(len(specs))  # definition order must not matter
-    return [specs[i] for i in order], names, cards
+        specs[v] = {'parents': parents, 'values': values.tolist()}
+    order = rng.permutation(n)
+    return {names[i]: specs[names[i]] for i in order}, names, cards
 
 
 def brute_joint(specs, do=None):
     """The joint distribution as an ndarray with one axis per variable (in
     the order of `names` returned), built as the product of all CPTs. With
     `do`, each intervened variable's CPT is replaced by an indicator of its
-    forced state (the truncated factorisation)."""
+    forced state (the truncated factorisation). States are indices."""
     do = do or {}
-    names = sorted(s['variable'] for s in specs)
-    cards = {s['variable']: len(s['values']) for s in specs}
+    names = sorted(specs)
+    cards = {v: len(s['values']) for v, s in specs.items()}
     letters = dict(zip(names, string.ascii_letters))
     operands, subscripts = [], []
-    for s in specs:
-        v, parents = s['variable'], s.get('evidences', [])
+    for v, s in specs.items():
+        parents = s.get('parents', [])
         if v in do:
             table = np.zeros(cards[v])
             table[do[v]] = 1.0
@@ -79,7 +78,7 @@ def brute_query(specs, variables, evidence=None, do=None):
 
 
 def random_query(rng, names, cards, max_query=3, max_evidence=3):
-    """Random disjoint query variables and evidence."""
+    """Random disjoint query variables and evidence (states as indices)."""
     shuffled = list(rng.permutation(names))
     nq = int(rng.integers(1, min(max_query, len(names)) + 1))
     q = shuffled[:nq]

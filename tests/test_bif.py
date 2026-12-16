@@ -6,7 +6,7 @@ import warnings
 import numpy as np
 import pytest
 
-from bayesq import BayesModel
+from bayesq import BayesNet
 
 with warnings.catch_warnings():
     warnings.simplefilter('ignore')
@@ -22,21 +22,21 @@ def test_all_bundled_networks_found():
 
 @pytest.mark.parametrize('path', BUNDLED, ids=lambda p: p.name.split('.')[0])
 def test_matches_pgmpy_reader(path):
-    ours = BayesModel.read_bif(path)
+    ours = BayesNet.read_bif(path)
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         theirs = BIFReader(string=gzip.open(path, 'rt').read()).get_model()
-    assert set(ours.nodes) == set(theirs.nodes())
+    assert set(ours.variables) == set(theirs.nodes())
     for cpd in theirs.get_cpds():
         v = cpd.variable
-        assert ours.nodes[v] == list(cpd.state_names[v])
-        assert ours.parents(v) == list(cpd.variables[1:])
+        assert ours.states[v] == list(cpd.state_names[v])
+        assert ours.parents[v] == list(cpd.variables[1:])
         np.testing.assert_allclose(ours.values(v), cpd.get_values(), atol=0)
 
 
 def test_asia_query():
     path = next(p for p in BUNDLED if p.name.startswith('asia'))
-    asia = BayesModel.read_bif(path)
+    asia = BayesNet.read_bif(path)
     # A small check by hand: P(tub=yes) = 0.01 * 0.05 + 0.99 * 0.01.
     assert asia.P('tub=yes') == pytest.approx(0.01 * 0.05 + 0.99 * 0.01)
     assert asia.P('lung=yes | smoke=yes') == pytest.approx(0.1)
@@ -60,8 +60,8 @@ probability ( B | A ) {
 
 
 def test_parse_small():
-    m = BayesModel.parse_bif(SMALL)
-    assert m.nodes == {'A': ['yes', 'no'], 'B': ['lo', 'mid', 'hi']}
+    m = BayesNet.parse_bif(SMALL)
+    assert m.states == {'A': ['yes', 'no'], 'B': ['lo', 'mid', 'hi']}
     assert m.P('B=hi | A=yes') == pytest.approx(0.7)
     assert m.P('A=yes') == pytest.approx(0.3)
 
@@ -69,8 +69,8 @@ def test_parse_small():
 def test_read_plain_file(tmp_path):
     p = tmp_path / 'small.bif'
     p.write_text(SMALL)
-    assert BayesModel.read_bif(p).P('B=lo | A=no') == pytest.approx(0.5)
-    assert BayesModel.read_bif(str(p)).P('B=lo | A=no') == pytest.approx(0.5)
+    assert BayesNet.read_bif(p).P('B=lo | A=no') == pytest.approx(0.5)
+    assert BayesNet.read_bif(str(p)).P('B=lo | A=no') == pytest.approx(0.5)
 
 
 @pytest.mark.parametrize('change, match', [
@@ -85,4 +85,4 @@ def test_read_plain_file(tmp_path):
 ])
 def test_errors(change, match):
     with pytest.raises(ValueError, match=match):
-        BayesModel.parse_bif(SMALL.replace(*change))
+        BayesNet.parse_bif(SMALL.replace(*change))

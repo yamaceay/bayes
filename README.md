@@ -1,217 +1,144 @@
 # bayesq
-bayesq is a Python library for building and querying Bayesian Networks, designed for flexible experimentation and probabilistic reasoning. It has its own exact inference engine and needs only numpy.
 
-## Features
+Bayesian networks you can read, query and explain. Write probabilities the way you write them on paper, get exact answers, and see *why* a belief changed.
 
-- Easy definition of Bayesian Network structures using nodes, edges, and conditional probability tables (CPTs).
-- Flexible query system to calculate probabilities of variables given evidence.
-- Causal queries: `.do(...)` computes the effect of an intervention, P(Y | do(X=x)).
-- d-separation: check which variables the graph makes independent.
-- What every operation computes is defined in [SEMANTICS.md](SEMANTICS.md) and tested against brute-force enumeration and pgmpy.
-- Variables can be defined in any order; mistakes (typos, unknown states, cycles, CPT columns that do not sum to 1, impossible evidence) raise a `ValueError` that says what is wrong.
+- Exact inference with its own engine; the only dependency is numpy.
+- `P("Rain=yes | GrassWet=wet")`: queries in Bayes notation.
+- `fit` / `predict` / `predict_proba`, like scikit-learn.
+- Causal questions with `do(...)`, explanations in bits, and "what should I check next?".
+- Every operation is defined in [SEMANTICS.md](SEMANTICS.md) and tested against brute-force enumeration, pgmpy and hand-computed textbook numbers.
 
-## Setup
+## Install
 
-This project requires Python 3.12 or newer.
-
-1. Clone the repository:
-
-    ```sh
-    git clone <repository_url>
-    cd bayes
-    ```
-
-    The package is named `bayesq` (the name `bayes` is taken on PyPI).
-
-2. [Optional] Install [uv](https://docs.astral.sh/uv/getting-started/installation/) to manage the project's dependencies: 
-
-     ```sh
-     curl -LsSf https://astral.sh/uv/install.sh | sh
-     ```
-
-3. Install the dependencies:
-
-     ```sh
-     uv sync
-     ```
-
-     or install directly from `pyproject.toml`:
-
-     ```sh
-     pip install .
-     ```
-
-After that, you can run scripts to ensure everything is working as expected:
+Requires Python 3.12 or newer.
 
 ```sh
-uv run -m examples.01_water
+git clone <repository_url>
+cd bayes
+uv sync            # or: pip install .
 ```
 
-or 
+The package is named `bayesq` (the name `bayes` is taken on PyPI).
 
-```sh
-python3 -m examples.01_water
-```
-
-## Illustrative Use Case
+## Quick start
 
 ```python
-from bayesq import BayesModel
+from bayesq import BayesNet
 
-model = BayesModel.given([
-  {'variable': 'Rain', 'states': ['no', 'yes'], 'cpt': {'yes': 0.2}},
-  {'variable': 'Sprinkler', 'states': ['off', 'on'], 'evidences': ['Rain'],
-   'cpt': {'no': {'on': 0.01}, 'yes': {'on': 0.4}}},
-  {'variable': 'GrassWet', 'states': ['dry', 'wet'], 'evidences': ['Rain', 'Sprinkler'],
-   'cpt': {('no', 'off'): {'wet': 0.1}, ('no', 'on'): {'wet': 0.9},
-           ('yes', 'off'): {'wet': 0.9}, ('yes', 'on'): {'wet': 0.99}}},
-])
+net = BayesNet({
+    'Rain':      {'states': ['no', 'yes'], 'cpt': {'yes': 0.2}},
+    'Sprinkler': {'states': ['off', 'on'], 'parents': 'Rain',
+                  'cpt': {'no': {'on': 0.4}, 'yes': {'on': 0.01}}},
+    'GrassWet':  {'states': ['dry', 'wet'], 'parents': ['Rain', 'Sprinkler'],
+                  'cpt': {('no', 'off'): {'wet': 0.0}, ('no', 'on'): {'wet': 0.9},
+                          ('yes', 'off'): {'wet': 0.8}, ('yes', 'on'): {'wet': 0.99}}},
+})
 
-model.P("GrassWet=wet | Rain=yes")            # 0.936
-model.P("Rain=yes | GrassWet=wet")            # 0.684
-print(model.P("Rain | GrassWet=wet"))         # the whole distribution, as a table
-model.P("GrassWet=wet | do(Sprinkler=on)")    # 0.918: turning the sprinkler on
-model.when('Rain', {'GrassWet': 'wet'}).then().map()   # {'Rain': 'yes'}
+net.P("Rain=yes | GrassWet=wet")                    # 0.358
+net.predict('Rain', {'GrassWet': 'wet'})            # 'no'
+net.predict_proba('Rain', {'GrassWet': 'wet'})['yes']   # 0.358
+net.P("GrassWet=wet | do(Sprinkler=on)")            # 0.918: what turning the sprinkler on does
 ```
 
-Each distribution in `cpt` may leave out one state, which gets the rest of the probability: `{'yes': 0.2}` means `{'no': 0.8, 'yes': 0.2}`. For a variable with parents, `cpt` maps each combination of parent states (a tuple, or a bare state for one parent) to a distribution.
+## Defining a network
 
-### `P("...")` strings
+A network is a dict from each variable to its spec:
 
-Write the query as on paper: `P("A=a, B=b | C=c, do(D=d)")`. If every variable before `|` has a state, you get a number; if none has, you get the distribution. The exact rules are in [SEMANTICS.md](SEMANTICS.md#6-probability-strings).
+| key | meaning |
+|---|---|
+| `parents` | a list of names, or one name |
+| `states` | the variable's states, `str` or `int`; without it, `0, 1, ...` |
+| `cpt` | its probabilities by name (below) |
+| `values` | the same as a matrix (below) |
 
-### Belief tests
+**`cpt`.** For a variable without parents, one distribution: a list in state order, or a dict. A dict may leave out one state, which gets the rest: `{'yes': 0.2}` means `{'no': 0.8, 'yes': 0.2}`. For a variable with parents, a dict from parent states to a distribution; the key is a tuple in `parents` order, or the bare state for one parent.
 
-`P()` makes the knowledge in a model testable. Put the conclusions it must keep in ordinary tests, so a change to a CPT that breaks one fails CI:
+**`values`.** One row per state, one column per combination of parent states, the last parent changing fastest (pgmpy's layout). For `GrassWet` above the columns are `(no, off), (no, on), (yes, off), (yes, on)`.
+
+**Learn the numbers instead.** Give only the parents and fit to data, a list of dicts or a pandas DataFrame:
+
+```python
+rows = [{'Rain': 'yes', 'GrassWet': 'wet'}, {'Rain': 'no', 'GrassWet': 'dry'},
+        {'Rain': 'no', 'GrassWet': 'wet'}, {'Rain': 'no', 'GrassWet': 'dry'}]
+learned = BayesNet({'Rain': [], 'GrassWet': 'Rain'}).fit(rows)
+learned.P("GrassWet=wet | Rain=no")                 # 0.333
+smoothed = BayesNet({'Rain': [], 'GrassWet': 'Rain'}).fit(rows, pseudo_count=1)
+smoothed.P("GrassWet=wet | Rain=no")                # 0.4
+```
+
+**Read a real network** in the BIF format of the [bnlearn repository](https://www.bnlearn.com/bnrepository/):
+
+```python
+asia = BayesNet.read_bif('asia.bif')                # .bif or .bif.gz
+```
+
+## Asking questions
+
+| call | returns |
+|---|---|
+| `net.P("A=a \| B=b")` | the probability, a float |
+| `net.P("A \| B=b")` | the distribution |
+| `net.predict('A', {'B': 'b'})` | A's most likely state |
+| `net.predict(['A', 'C'], {'B': 'b'})` | the most likely joint assignment, a dict |
+| `net.predict_proba('A', {'B': 'b'})` | the distribution: `d['a']`, `d.to_dict()` |
+
+**Interventions.** Add `do(...)` to a string or pass `do=` to any method. `do` sets a variable from outside, cutting it off from its causes; conditioning only observes it. See `examples/04_kidney_stones.py`, where the two give opposite answers.
+
+**Batches.** Pass a list of dicts or a DataFrame as the evidence to get one answer per row. In each row the target's own column and missing values (`None`, NaN) are ignored, so a test set can be passed as it is:
+
+```python
+net.predict('Rain', [{'GrassWet': 'wet'}, {'GrassWet': 'wet', 'Sprinkler': 'off'}])   # ['no', 'yes']
+```
+
+## Why did the belief change?
+
+`explain` splits the change into each piece of evidence's share, in bits of log-odds. The shares add up to the total and do not depend on the order the evidence is listed in (they are Shapley values):
+
+```python
+print(net.explain('Rain=yes', {'GrassWet': 'wet', 'Sprinkler': 'on'}))
+# P(Rain=yes) went from 20.0% to 0.7% (-5.18 bits)
+#   Sprinkler=on  -5.83 bits
+#   GrassWet=wet  +0.65 bits
+```
+
+Wet grass makes rain more likely, but seeing the sprinkler on pulls it down hard: the sprinkler explains the wet grass away.
+
+## What should I check next?
+
+`rank_observations` ranks the unobserved variables by how much observing each would tell you about a target (expected information gain, in bits):
+
+```python
+net.rank_observations('Rain', {'GrassWet': 'wet'})  # [('Sprinkler', 0.903)]
+```
+
+`examples/05_flaky_ci.py` puts these together: *is my CI flaky, or is my code broken?*
+
+## Belief tests
+
+`P()` makes the knowledge in a network testable. Keep the conclusions it must preserve in ordinary tests, so that a CPT change which breaks one fails CI:
 
 ```python
 def test_beliefs():
-    assert model.P("Rain=yes | GrassWet=wet") > 0.5
-    assert model.P("GrassWet=wet | do(Sprinkler=on)") > model.P("GrassWet=wet")
+    assert net.P("Rain=yes | GrassWet=wet, Sprinkler=off") > 0.9
+    assert net.P("GrassWet=wet | do(Sprinkler=on)") > net.P("GrassWet=wet")
 ```
 
-### Writing the CPT as a matrix
+## Reference
 
-Instead of `cpt` you can give `values`: **one row per state** and **one column per combination of parent states**, with the last parent changing fastest (pgmpy's layout). Each column must sum to 1. Without `states`, states are numbered from 0.
+| | |
+|---|---|
+| `BayesNet(spec)` | build a network |
+| `BayesNet.read_bif(path)`, `parse_bif(text)` | read a BIF network |
+| `fit(data, pseudo_count=0)` | learn every CPT from complete data; returns the network |
+| `P(text)` | evaluate a probability string |
+| `predict(target, evidence=None, do=None)` | most likely state(s) |
+| `predict_proba(target, evidence=None, do=None)` | a `Distribution` |
+| `explain(target, evidence, do=None)` | an `Explanation`: `prior`, `posterior`, `total_bits`, `contributions` |
+| `rank_observations(target, evidence=None, do=None, candidates=None)` | `[(variable, bits), ...]` |
+| `d_separated(x, y, given=())` | whether the graph makes x and y independent given `given` |
+| `variables`, `states`, `parents`, `values(v)` | inspect the network |
 
-```python
-model = BayesModel.given([
-  {'variable': 'Rain', 'values': [[0.8], [0.2]]},
-  {'variable': 'Sprinkler', 'values': [[0.99, 0.6], [0.01, 0.4]], 'evidences': ['Rain']},
-  {'variable': 'GrassWet', 'values': [[0.9, 0.1, 0.1, 0.01], [0.1, 0.9, 0.9, 0.99]], 'evidences': ['Rain', 'Sprinkler']}
-])
-result = model.when(['GrassWet'], {'Rain': 1}).then()   # P(GrassWet | Rain=1)
-print(result)
-```
-
-For `GrassWet`, the columns are `(Rain=0, Sprinkler=0)`, `(0, 1)`, `(1, 0)`, `(1, 1)`.
-
-### Real networks
-
-```python
-asia = BayesModel.read_bif('asia.bif')   # .bif or .bif.gz, e.g. from the bnlearn repository
-```
-
-## API Documentation
-
-### BayesModel
-
-Static class for building Bayesian Network models.
-
-#### `given(probs: List[Dict[str, Any]]) -> BayesModelInstance`
-
-Initializes a Bayesian Network model.
-
-**Arguments:**
-
-- `probs`: A list of dictionaries, one per variable, in any order: `variable` (its name), its CPT as `cpt` or `values` (see above), and optionally `evidences` (its parents) and `states` (its state names, `str` or `int`).
-
-#### `read_bif(path)` / `parse_bif(text)` -> BayesModelInstance
-
-Read a network in the BIF format of the bnlearn repository. States are kept as strings.
-
-**Returns:**
-
-- A `BayesModelInstance` for querying the network.
-
-### BayesModelInstance
-
-An instance of a Bayesian Network model.
-
-#### `when(variables: List[str] | str, evidences: Dict[str, state] = None) -> Query`
-
-Describes the query P(variables | evidences). Names and states are checked here.
-
-**Arguments:**
-
-- `variables`: Variables to query.
-- `evidences`: Evidence variables with their observed states.
-
-**Returns:**
-
-- A new `Query`. Each call returns its own, so earlier queries and results never change.
-
-#### `P(text: str) -> float | Factor`
-
-Evaluates a probability string such as `"Rain=yes | GrassWet=wet, do(Sprinkler=on)"`; see above.
-
-#### `parents(variable) -> List[str]`, `values(variable) -> ndarray`, `nodes`
-
-Inspect the model: a variable's parents (in CPT column order), its CPT in the `values` layout, and `nodes[variable]`, its states.
-
-#### `d_separated(x, y, given=()) -> bool`
-
-Whether `x` and `y` are d-separated by `given` in the network's graph. `True` means they are independent given `given` whatever the CPT numbers are. It is a property of the graph: `False` does not guarantee that these particular numbers make them dependent.
-
-```python
-model.d_separated('Rain', 'Sprinkler')                    # False: Rain -> Sprinkler
-model.d_separated('Sprinkler', 'Rain', given='GrassWet')  # False
-```
-
-### Query
-
-#### `do(interventions: Dict[str, state]) -> Query`
-
-Sets each variable to a state from outside, cutting it off from its causes, and returns a new query for P(variables | do(interventions), evidences). Evidence is conditioned on after the intervention.
-
-```python
-model.when(['GrassWet']).do({'Sprinkler': 1}).then()   # P(GrassWet | do(Sprinkler=1))
-```
-
-This reads the network as causal: every arrow is a direct cause. See `examples/04_kidney_stones.py`, where seeing and doing give opposite answers (Simpson's paradox).
-
-#### `then() -> BayesItem`
-
-Performs inference on the network.
-
-**Returns:**
-
-- A `BayesItem` containing query results.
-
-### BayesItem
-
-Holds the result of a Bayesian Network query.
-
-**Properties:**
-
-- `variables`: List of queried variables.
-- `evidences`: Evidence variables and their observed values.
-- `do`: Intervened variables and their forced states.
-- `cpd`: The computed distribution, a `Factor`.
-
-#### `map() -> Dict[str, state]`
-
-The most probable joint assignment of the queried variables. For several variables this can differ from each one's own most likely state.
-
-### Factor
-
-The distribution over the queried variables. It has the same attributes as a pgmpy `DiscreteFactor` and prints the same way:
-
-- `variables`: the queried variables, in the order you asked for them.
-- `cardinality`: the number of states of each.
-- `values`: an ndarray with one axis per variable, e.g. `values[1, 0]`.
-- `state_names`: the states of each variable.
-- `get_value(**assignment)`: one probability, e.g. `cpd.get_value(GrassWet=1)`.
+A `Distribution` also has pgmpy's `DiscreteFactor` attributes (`variables`, `cardinality`, `values`, `state_names`, `get_value`) and prints the same table.
 
 ## Running the tests
 
@@ -219,4 +146,4 @@ The distribution over the queried variables. It has the same attributes as a pgm
 uv run pytest
 ```
 
-pgmpy and networkx are test-only dependencies: the tests compare every answer with them and with brute-force enumeration.
+pgmpy, networkx and pandas are test-only dependencies: the tests compare answers with them and with brute-force enumeration. Every code block in this README runs in the tests, and every number in its comments is checked.

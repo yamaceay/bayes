@@ -6,13 +6,13 @@ import numpy as np
 import pytest
 from conftest import brute_joint, random_specs
 
-from bayesq import BayesModel
+from bayesq import BayesNet
 
 
 def graph(specs):
     g = nx.DiGraph()
-    g.add_nodes_from(s['variable'] for s in specs)
-    g.add_edges_from((p, s['variable']) for s in specs for p in s.get('evidences', []))
+    g.add_nodes_from(specs)
+    g.add_edges_from((p, v) for v, s in specs.items() for p in s['parents'])
     return g
 
 
@@ -30,7 +30,7 @@ def random_sets(rng, names):
 def test_matches_networkx(seed):
     rng = np.random.default_rng(20000 + seed)
     specs, names, _ = random_specs(rng, n_min=3, n_max=9, max_card=2)
-    model = BayesModel.given(specs)
+    model = BayesNet(specs)
     g = graph(specs)
     for _ in range(5):
         x, y, z = random_sets(rng, names)
@@ -43,7 +43,7 @@ def test_matches_networkx(seed):
 def test_d_separation_implies_numerical_independence(seed):
     rng = np.random.default_rng(21000 + seed)
     specs, names, cards = random_specs(rng, n_min=3, n_max=6)
-    model = BayesModel.given(specs)
+    model = BayesNet(specs)
     joint, order = brute_joint(specs)
     for _ in range(5):
         x, y, z = random_sets(rng, names)
@@ -67,11 +67,8 @@ def test_d_separation_implies_numerical_independence(seed):
 
 def model_from_edges(edges, nodes):
     parents = {n: [a for a, b in edges if b == n] for n in nodes}
-    return BayesModel.given([
-        {'variable': n, 'values': [[0.5] * 2 ** len(parents[n]), [0.5] * 2 ** len(parents[n])],
-         **({'evidences': parents[n]} if parents[n] else {})}
-        for n in nodes
-    ])
+    return BayesNet({n: {'parents': parents[n], 'values': [[0.5] * 2 ** len(parents[n])] * 2}
+                     for n in nodes})
 
 
 def test_chain():
@@ -101,7 +98,7 @@ def test_disconnected():
 def test_symmetric():
     rng = np.random.default_rng(3)
     specs, names, _ = random_specs(rng, n_min=6, n_max=6)
-    m = BayesModel.given(specs)
+    m = BayesNet(specs)
     for a, b in itertools.combinations(names, 2):
         assert m.d_separated(a, b) == m.d_separated(b, a)
 

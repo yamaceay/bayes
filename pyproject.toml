@@ -14,6 +14,7 @@ dev = [
     # Reference implementations the tests compare against; not runtime deps.
     "pgmpy>=1.0,<2",
     "networkx>=3.4",
+    "pandas>=2",
 ]
 
 [build-system]
