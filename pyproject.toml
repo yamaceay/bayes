@@ -28,7 +28,7 @@ requires = ["setuptools>=69"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-py-modules = ["bayesq"]
+packages = ["bayesq"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

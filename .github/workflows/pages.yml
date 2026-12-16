@@ -1,6 +1,6 @@
 name: website
 
-# Builds site/ with the current bayesq.py and SEMANTICS.md and publishes it
+# Builds site/ with the current bayesq package and SEMANTICS.md and publishes it
 # to GitHub Pages. One-time setup: Settings -> Pages -> Source: GitHub Actions.
 
 on:

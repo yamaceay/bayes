@@ -36,11 +36,16 @@ async function boot() {
     $("loading-text").textContent = "Loading Python and numpy…";
     const pyodide = await loadPyodide({ indexURL: PYODIDE_URL });
     await pyodide.loadPackage("numpy");
-    for (const file of ["bayesq.py", "playground.py"]) {
+    const fetchText = async (file) => {
       const response = await fetch(file);
       if (!response.ok) throw new Error(`could not fetch ${file} (${response.status})`);
-      pyodide.FS.writeFile(file, await response.text());
-    }
+      return response.text();
+    };
+    const modules = JSON.parse(await fetchText("bayesq/files.json"));
+    const files = ["playground.py", ...modules.map((m) => `bayesq/${m}`)];
+    const texts = await Promise.all(files.map(fetchText));
+    pyodide.FS.mkdirTree("bayesq");
+    files.forEach((file, i) => pyodide.FS.writeFile(file, texts[i]));
     S.py = pyodide.pyimport("playground");
     $("loading").hidden = true;
     await openFromHash();
