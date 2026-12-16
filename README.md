@@ -65,6 +65,24 @@ learned.P("GrassWet=wet | Rain=no")               # the share of rainless days w
 smoothed = BayesNet({'Rain': [], 'GrassWet': 'Rain'}).fit(rows, pseudo_count=1)   # adds 1 to every count
 ```
 
+**Or write it as plain text**, in a `.bn` file:
+
+```text
+Rain: no, yes
+Sprinkler: off, on
+
+P(Rain=yes) = 0.2
+P(Sprinkler=on | Rain=no) = 0.4
+P(Sprinkler | Rain=yes) = 0.99, 0.01
+```
+
+Each declaration line lists a variable's states. Give probabilities one entry at a time (one state per column may be left out, as with `cpt`) or as a whole column in state order. Mistakes are reported with their line number. `net.to_bn()` writes any network back out, for example one learned with `fit`, and reading it gives the same network exactly:
+
+```python
+net = BayesNet.read_bn('examples/sprinkler.bn')
+text = net.to_bn()     # back to .bn text
+```
+
 **Read a real network** in the BIF format of the [bnlearn repository](https://www.bnlearn.com/bnrepository/):
 
 ```python
@@ -134,6 +152,7 @@ def test_beliefs():
 | | |
 |---|---|
 | `BayesNet(spec)` | build a network |
+| `BayesNet.read_bn(path)`, `parse_bn(text)`, `to_bn()` | read and write the `.bn` text format |
 | `BayesNet.read_bif(path)`, `parse_bif(text)` | read a BIF network |
 | `fit(data, pseudo_count=0)` | learn every CPT from complete data; returns the network |
 | `P(text)` | evaluate a probability string |

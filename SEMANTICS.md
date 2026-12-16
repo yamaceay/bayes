@@ -20,6 +20,7 @@ net.rank_observations(target, evidence)       # §10: what to observe next
 net.sensitivity("A=a | B=b")                # §11: which CPT numbers matter
 net.d_separated(x, y, given=z)                # §5
 BayesNet.read_bif(path)                       # §7
+BayesNet.read_bn(path), net.to_bn()            # §12: the plain-text format
 ```
 
 ## 1. Network
@@ -344,3 +345,52 @@ variables, then columns, then states).
 Tests: `test_sensitivity.py` (finite differences of brute-force queries on
 networks with the co-varied CPT, hand-derived sensitivity functions, the
 uniform co-variation at θ⁰ = 1, and the listing rules).
+
+## 12. The `.bn` text format
+
+`BayesNet.read_bn(path)` and `BayesNet.parse_bn(text)` read a network written
+as plain text; `net.to_bn()` writes one.
+
+    # comment                                 '#' to the end of the line
+    Rain: no, yes                             declaration: a variable and its states
+    P(Rain=yes) = 0.2                         one entry
+    P(Sprinkler=on | Rain=no) = 0.4           one entry of a column
+    P(Sprinkler | Rain=yes) = 0.99, 0.01      a whole column, in state order
+
+One statement per line; blank lines are ignored; statements may come in any
+order.
+
+**Tokens.** A name or state is either bare, a run of characters other than
+whitespace and `= , | ( ) : # "`, or double-quoted, any characters except `"`
+and a line break. A bare state written as an integer (`-?[0-9]+`) is an `int`;
+every other state is a `str`. Names are always `str`. A probability is a
+decimal number or a fraction `a/b` of two decimal numbers.
+
+**Declarations.** Every variable is declared exactly once, with its states in
+order. The network's variables are in declaration order.
+
+**Probabilities.** The conditions of all lines for a variable X name the same
+parents, each once; X's parents are in the order they appear on X's first
+line. For each combination of parent states (a column), the entries come from
+`P(X=x | ...) = p` lines, at most one per state, or from one
+`P(X | ...) = p1, ..., pk` line with one number per state, not both. A column
+written entry by entry may leave out at most one state, which gets 1 minus
+the others' sum, exactly as for `cpt` (§1). Every column must be given.
+Then the network is validated as in §1 (columns sum to 1 within 0.01, no
+cycles).
+
+**Errors** are `ValueError`s whose message starts with the line number(s)
+involved: `line 7: ...` or `lines 3, 4: ...` (cycles name the variables
+instead).
+
+**Writing.** `to_bn()` writes every declaration, then every column as a
+whole-column line, with probabilities as Python `repr` floats, so
+`parse_bn(net.to_bn())` gives back exactly the same states, parents and CPT
+values. A name or state that is not a valid bare token, and a `str` state
+that looks like an integer, is written quoted; a name or state containing `"`
+or a line break cannot be written (`ValueError`). A variable without a CPT
+cannot be written.
+
+Tests: `test_bn.py` (a hand-written file against the same network built from
+a dict, exact round trips on random networks with str and int states and on
+all 24 bnlearn networks, and one test per error).
