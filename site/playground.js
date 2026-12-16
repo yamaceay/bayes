@@ -357,10 +357,12 @@ function renderChips() {
     const chip = document.createElement("span");
     chip.className = "chip" + (isDo ? " do" : "");
     chip.textContent = isDo ? `do(${v}=${S.info.states[v][i]})` : `${v}=${S.info.states[v][i]}`;
+    chip.title = isDo ? "Set. Click to make it seen instead." : "Seen. Click to make it set instead.";
+    chip.onclick = () => flip(v, isDo);
     const x = document.createElement("button");
     x.textContent = "×";
     x.title = "Remove";
-    x.onclick = () => { delete (isDo ? S.doing : S.evidence)[v]; update(); };
+    x.onclick = (e) => { e.stopPropagation(); delete (isDo ? S.doing : S.evidence)[v]; update(); };
     chip.appendChild(x);
     box.appendChild(chip);
   };
@@ -407,7 +409,7 @@ function renderPanel() {
   if (!v) {
     panel.append(
       h("h3", {}, "Start here"),
-      h("p", {}, "Click a ", h("b", {}, "state"), " in a node to observe it; click it again to clear it. Switch to ", h("b", {}, "Intervene"), " to set a variable from outside instead, cutting its causes."),
+      h("p", {}, "Click a ", h("b", {}, "state"), " to say you saw it. Then press ", h("b", {}, "Set"), " to compare with making it so yourself: watch which bars move."),
       h("p", {}, "Click a node's ", h("b", {}, "name"), " to see why its belief changed, what to check next and which numbers matter. Drag names to move nodes."),
     );
   } else {
@@ -608,12 +610,46 @@ window.addEventListener("resize", () => {
   resizeTimer = setTimeout(() => { if (S.info && S.beliefs) render(); }, 100);
 });
 
+const MODE_NOTES = {
+  observe: "See: you saw it, so update everything it tells you about.",
+  do: "Set: you made it so. Only what it causes changes; its causes don't.",
+};
+
+// Switching the mode also switches what is already clicked, so one click
+// compares seeing with setting.
 function setMode(mode) {
+  if (S.info && S.beliefs && mode !== S.mode) {
+    const before = [S.evidence, S.doing];
+    const all = { ...S.evidence, ...S.doing };
+    [S.evidence, S.doing] = mode === "do" ? [{}, all] : [all, {}];
+    if (!update()) {
+      const message = $("status").textContent;
+      [S.evidence, S.doing] = before;
+      update();
+      setStatus(message + " — so the clicks stay as they were.", true);
+    }
+  }
   S.mode = mode;
   $("mode-observe").classList.toggle("on", mode === "observe");
   $("mode-do").classList.toggle("on", mode === "do");
   $("mode-do").classList.toggle("do", mode === "do");
-  if (S.info) render();
+  $("mode-note").textContent = MODE_NOTES[mode];
+  if (S.info && S.beliefs) render();
 }
+
+// Flip one clicked variable between seen and set.
+function flip(v, isDo) {
+  const before = [{ ...S.evidence }, { ...S.doing }];
+  const [from, to] = isDo ? [S.doing, S.evidence] : [S.evidence, S.doing];
+  to[v] = from[v];
+  delete from[v];
+  if (!update()) {
+    const message = $("status").textContent;
+    [S.evidence, S.doing] = before;
+    update();
+    setStatus(message + " — that click was undone.", true);
+  }
+}
+$("mode-note").textContent = MODE_NOTES.observe;
 
 boot();

@@ -201,11 +201,12 @@ label.small { font-size: 13px; color: var(--muted); }
 .mode button.on.do { background: var(--do-soft); color: var(--do); }
 
 .chips { display: flex; gap: 6px; flex-wrap: wrap; }
-.chip { font-size: 12.5px; padding: 3px 4px 3px 10px; border-radius: 99px; background: var(--accent-soft); color: var(--accent); display: inline-flex; gap: 4px; align-items: center; }
+.mode-note { position: absolute; top: 50px; left: 16px; z-index: 2; font-size: 13px; color: var(--muted); }
+.chip { cursor: pointer; font-size: 12.5px; padding: 3px 4px 3px 10px; border-radius: 99px; background: var(--accent-soft); color: var(--accent); display: inline-flex; gap: 4px; align-items: center; }
 .chip.do { background: var(--do-soft); color: var(--do); }
 .chip button { border: none; background: none; color: inherit; cursor: pointer; font-size: 14px; line-height: 1; padding: 0 4px; }
 
-svg.graph { display: block; margin-top: 56px; }
+svg.graph { display: block; margin-top: 76px; }
 svg.graph .edge { fill: none; stroke: var(--muted); stroke-width: 1.4; opacity: .55; }
 svg.graph .edge.cut { stroke-dasharray: 4 4; opacity: .25; }
 svg.graph .edge.path { stroke: var(--accent); stroke-width: 3; opacity: 1; }

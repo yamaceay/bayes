@@ -48,18 +48,19 @@
     <div class="loading" id="loading"><div class="spinner"></div><div id="loading-text">Loading Python…</div></div>
     <div style="position:absolute;top:12px;left:14px;z-index:2" class="row">
       <div class="mode" role="group" aria-label="Click mode">
-        <button id="mode-observe" class="on" title="Clicking a state observes it: P(… | X=x)">Observe</button>
-        <button id="mode-do" title="Clicking a state sets it by intervention: P(… | do(X=x))">Intervene</button>
+        <button id="mode-observe" class="on" title="You saw it: P(… | X=x)">See</button>
+        <button id="mode-do" title="You made it so: P(… | do(X=x))">Set</button>
       </div>
       <div class="chips" id="chips"></div>
       <button class="button small" id="clear" hidden>Clear</button>
     </div>
+    <div class="mode-note" id="mode-note"></div>
     <svg class="graph" id="graph" xmlns="http://www.w3.org/2000/svg"></svg>
   </section>
 
   <section class="right panel" id="panel">
     <h3>Start here</h3>
-    <p>Click a <b>state</b> in a node to observe it; click it again to clear it. Switch to <b>Intervene</b> to set a variable from outside instead, cutting its causes.</p>
+    <p>Click a <b>state</b> to say you saw it. Then press <b>Set</b> to compare with making it so yourself: watch which bars move.</p>
     <p>Click a node's <b>name</b> to ask why its belief changed, what to check next and which numbers matter. Drag names to move nodes.</p>
   </section>
 </main>
