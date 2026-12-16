@@ -75,6 +75,8 @@ net = BayesNet({'Illness': {'states': ['a', 'b']}, 'Symptom': 'Illness', 'Test':
 net.log_likelihood(rows)   # how well it explains the data, to compare fits
 ```
 
+With a hidden variable, some `do()` answers depend on its guessed numbers. `net.identifiable("Test | do(Symptom)")` says whether the data can really answer such a question (the complete ID/IDC algorithms), and `P`, `predict` and `predict_proba` warn when it can't.
+
 **Or write it as plain text**, in a `.bn` file:
 
 ```text
@@ -237,6 +239,7 @@ Seeing the effect connects its causes: if the grass is wet and it didn't rain, t
 | `BayesNet.read_bif(path)`, `parse_bif(text)` | read a BIF network |
 | `fit(data, pseudo_count=0, max_iter=200, tol=1e-6, seed=0)` | learn every CPT, with gaps and hidden variables (EM); returns the network |
 | `log_likelihood(data)` | how well the network explains the data, in nats |
+| `identifiable(query, hidden=None)` | whether data without the hidden variables can answer a `do()` question |
 | `P(text)` | evaluate a probability string |
 | `predict(target, evidence=None, do=None)` | most likely state(s) |
 | `predict_proba(target, evidence=None, do=None)` | a `Distribution` |

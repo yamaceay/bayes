@@ -199,7 +199,12 @@ net.predict_proba(<span class="s">'Rain'</span>, test_df)    <span class="c"># a
 <p>Add <code>do(...)</code> to a string, or pass <code>do=</code> to <code>predict</code>, <code>predict_proba</code>, <code>explain</code> and <code>rank_observations</code>:</p>
 <pre>net.P(<span class="s">"GrassWet=wet | do(Sprinkler=on)"</span>)
 net.predict_proba(<span class="s">'GrassWet'</span>, do={<span class="s">'Sprinkler'</span>: <span class="s">'on'</span>})</pre>
-<p><code>do(X=x)</code> removes X's own table and fixes it at x. Everything else, including evidence given with it, is computed in that changed network. Its causes keep their prior; its effects respond. Because every variable is in the model, this answers any interventional question exactly, with no do-calculus needed.</p>
+<p><code>do(X=x)</code> removes X's own table and fixes it at x. Everything else, including evidence given with it, is computed in that changed network. Its causes keep their prior; its effects respond. When every variable is observed in your data, this answers any interventional question exactly.</p>
+<p><b>With hidden variables</b> it's different. A variable you never observed, learned by <a href="#fit">EM</a>, has guessed numbers, and some do() answers depend on those guesses. <code>identifiable</code> says whether your data can really answer the question:</p>
+<pre>net.hidden                                   <span class="c"># ['U']: never seen in the data</span>
+net.identifiable(<span class="s">"Y | do(X)"</span>)                <span class="c"># False: the answer rests on guesses about U</span>
+net.identifiable(<span class="s">"Y | do(M)"</span>)                <span class="c"># True: every network that fits the data agrees</span></pre>
+<p>It uses the ID and IDC algorithms (Shpitser &amp; Pearl, 2006), which are complete: <code>False</code> means no method can get the answer from data on the observed variables. <code>P</code>, <code>predict</code> and <code>predict_proba</code> warn when you ask such a question of a fitted network. Pass <code>hidden=[...]</code> to check a network you wrote by hand.</p>
 <div class="note"><p><b>Seeing is not doing.</b> In the <a href="use-cases.html#simpson">kidney-stone example</a>, patients who got treatment B recovered more often, but giving everyone treatment A would be better. Conditioning and intervening give opposite answers.</p></div>
 <p>bayesq and pgmpy's <code>CausalInference</code> differ in two cases, both explained in <a href="spec.html">the spec (§3)</a>: with evidence alongside <code>do</code>, and for questions about the causes of an intervened variable.</p>
 
@@ -348,6 +353,8 @@ d.conclusions    <span class="c"># [(text, old, new), ...]</span>
   <tr><td><code>predict(target, evidence=None, do=None)</code></td><td>the most likely state; a dict for several targets; a list for a batch</td></tr>
   <tr><td><code>predict_proba(target, evidence=None, do=None)</code></td><td>a <code>Distribution</code>; a list for a batch</td></tr>
   <tr><td><code>explain(target, evidence, do=None, samples=None, seed=0)</code></td><td>an <code>Explanation</code></td></tr>
+  <tr><td><code>identifiable(query, hidden=None)</code></td><td>whether data without the hidden variables can answer a do() question</td></tr>
+  <tr><td><code>hidden</code></td><td>the variables the last <code>fit</code> never saw</td></tr>
   <tr><td><code>rank_observations(target, evidence=None, do=None, candidates=None)</code></td><td><code>[(variable, bits), …]</code></td></tr>
   <tr><td><code>sensitivity(text)</code></td><td><code>[(CPT entry, value), …]</code></td></tr>
   <tr><td><code>decide(decision, utility, evidence=None)</code></td><td>a <code>Decision</code>: <code>best</code>, <code>expected</code></td></tr>

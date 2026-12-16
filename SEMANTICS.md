@@ -286,7 +286,8 @@ expected counts.
 **Missing values and hidden variables (EM).** A value that is `None`, NaN
 or absent from a row is missing. A variable missing from every row is
 **hidden**; it must have declared `states` (`ValueError` otherwise), since
-they can't be learned from data. If no value is missing, `fit` is the
+they can't be learned from data. `fit` records these in `net.hidden`, in
+definition order, for §16. If no value is missing, `fit` is the
 counting above. Otherwise it runs expectation-maximisation (Dempster, Laird
 & Rubin 1977) with the signature `fit(rows, pseudo_count=0, max_iter=200,
 tol=1e-6, seed=0)`:
@@ -663,3 +664,47 @@ umbrella world of Russell & Norvig, filtering and smoothing against an
 independent forward-backward implementation, most_likely against
 brute-force enumeration of sequences, forecasts against matrix powers, fit
 against hand counts, hmm against the equivalent DBN, errors).
+
+## 16. Identifiability: can the data answer a do() question?
+
+`do()` (§3) always gives an answer from the network's CPTs. When some
+variables are **hidden** (never observed in the data, §8), their CPTs are
+guesses, and an interventional answer may depend on those guesses: two
+networks that agree on every observed probability can disagree about
+P(y | do(x)). The answer is **identifiable** when that cannot happen: when
+the graph forces every network that agrees on the observed variables to
+give the same answer.
+
+`net.identifiable(query, hidden=None)` → `bool`. `query` is a string as in
+§6 (states may be left out; only the variables matter): targets Y, `do(...)`
+variables X, evidence Z. `hidden` is a list of variable names; by default the
+variables the last `fit` found missing from every row (`net.hidden`, `[]` for
+a network that was not fitted or had none). Y, X and Z must be disjoint, and
+none of them hidden (`ValueError`). With no hidden variables, or no `do`,
+the answer is `True`.
+
+**Algorithm.** The graph is projected onto the observed variables (Verma
+1993): A → B when a directed path from A to B has only hidden variables
+inside it; A ↔ B when some hidden variable has directed paths to both A and
+B with only hidden variables inside them. Then:
+
+- P(y | do(x)) is decided by the ID algorithm of Shpitser & Pearl (2006),
+  which is complete: it fails exactly when the effect is not identifiable.
+- P(y | do(x), z) by IDC (Shpitser & Pearl 2006): while some Z ∈ z is
+  d-separated from Y given X and the rest of z in the graph with the arrows
+  into X and out of Z removed, move it from z to x; then the answer is
+  identifiable exactly when P(y, z | do(x)) is. The d-separation is checked
+  in the full graph, hidden variables included.
+
+**Warning.** When a network has `hidden` variables, `P`, `predict` and
+`predict_proba` with `do` give a `UserWarning` if the question is not
+identifiable: the number shown depends on the guessed CPTs of the hidden
+variables.
+
+Tests: `test_identify.py` (on random networks with hidden variables: every
+question the function calls identifiable is checked by evaluating the ID or
+IDC formula, written independently in the test, on the observed
+distribution alone and comparing with the truncated factorisation in the full
+network; the two implementations agree on which questions fail; textbook
+cases: back-door, front-door, the bow, Napkin, instrument, and the
+conditional cases; the warning; errors).

@@ -12,6 +12,7 @@ import numpy as np
 
 from ._engine import _active_path, _elimination_cost, _multiply, _require_acyclic
 from ._formats import _bn_token, _parse_bif, _parse_bn
+from ._identify import _identifiable
 from ._helpers import State, _Table, _as_list, _balanced, _batch, _clean, _conditions_text, _covary, _cpt, _cpt_values, _is_missing, _normalise_spec, _not_a_state, _rows, _split_top, _state_index, _states
 from ._results import Decision, Diff, Distribution, Explanation, ImpossibleEvidence
 
@@ -43,6 +44,7 @@ class BayesNet:
                 if p not in specs:
                     raise ValueError(f"{v!r} depends on {p!r}, which is not defined")
         _require_acyclic(list(specs), [(p, v) for v, ps in self._parents.items() for p in ps])
+        self._hidden: List[str] = []
         self._children: Dict[str, List[str]] = {v: [] for v in specs}
         for v, parents in self._parents.items():
             for p in parents:
@@ -115,6 +117,11 @@ class BayesNet:
     @property
     def parents(self) -> Dict[str, List[str]]:
         return {v: list(p) for v, p in self._parents.items()}
+
+    @property
+    def hidden(self) -> List[str]:
+        """The variables the last fit() found missing from every row (SEMANTICS.md §8, §16)."""
+        return list(self._hidden)
 
     def values(self, variable: str) -> np.ndarray:
         """The CPT of `variable` in the `values` layout: one row per state,
@@ -209,6 +216,7 @@ class BayesNet:
                           f"(e.g. {example}), so they get the uniform distribution; pass pseudo_count > 0 or "
                           "more data", UserWarning, stacklevel=2)
         self._states = states
+        self._hidden = [v for v in variables if all(x is None for x in columns[v])]
         self._cpts = {v: _cpt(v, tables[v].reshape(shapes[v][0], -1), self._parents[v], states) for v in variables}
         return self
 
@@ -300,8 +308,13 @@ class BayesNet:
                     answers[key] = self._query(targets, row, do)
                 d = answers[key]
                 out.append(Distribution(d.variables, d.values.copy(), d.state_names, d.notation))
+            for names in {frozenset(_clean(row, targets)) for row in batch if isinstance(row, Mapping)}:
+                if self._warn_if_unidentifiable(targets, names, do):
+                    break
             return out
-        return self._query(targets, evidence, do)
+        result = self._query(targets, evidence, do)
+        self._warn_if_unidentifiable(targets, _clean(evidence or {}, []), do)
+        return result
 
     def predict(self, target: str | Sequence[str], evidence: Any = None,
                 do: Mapping[str, State] | None = None) -> Any:
@@ -317,6 +330,7 @@ class BayesNet:
         Distribution, and `do(...)` may appear among the conditions."""
         targets, assignment, evidence, do = self._parse(text)
         dist = self._query(targets, evidence, do or None)
+        self._warn_if_unidentifiable(targets, evidence, do)
         return dist.get_value(**assignment) if assignment else dist
 
     def explain(self, target: str, evidence: Mapping[str, State] | None = None,
@@ -614,6 +628,37 @@ class BayesNet:
                 total += value * (dist.get_value(**{n: assignment[n] for n in free}) if free else 1.0)
         return float(total)
 
+    def identifiable(self, query: str, hidden: Sequence[str] | None = None) -> bool:
+        """Whether the interventional question `query` (like "Y | do(X), Z";
+        states optional) has the same answer in every network that agrees with
+        this one on the observed variables, that is, whether data without the
+        `hidden` variables can answer it (SEMANTICS.md §16)."""
+        hidden = self._hidden if hidden is None else _as_list(hidden)
+        for h in hidden:
+            self._require_variable(h)
+        targets, _, evidence, do = self._parse(query, states_optional=True)
+        seen = [*targets, *evidence, *do]
+        if len(set(seen)) != len(seen):
+            raise ValueError(f"targets, do() and evidence must not overlap: {query!r}")
+        inside = [v for v in seen if v in hidden]
+        if inside:
+            raise ValueError(f"{inside} are hidden, so a question can't be about them: {query!r}")
+        return _identifiable(self._parents, self._children, set(hidden), targets, list(do), list(evidence))
+
+    def _warn_if_unidentifiable(self, targets: List[str], evidence: Iterable[str], do: Any) -> bool:
+        """Warn when a do() question asked of a network with hidden variables
+        depends on their guessed CPTs (SEMANTICS.md §16). True if it warned."""
+        if not do or not self._hidden:
+            return False
+        evidence = list(evidence)
+        if any(v in self._hidden for v in [*targets, *evidence, *do]):
+            return False
+        if _identifiable(self._parents, self._children, set(self._hidden), targets, list(do), evidence):
+            return False
+        warnings.warn(f"this do() question is not identifiable from data without the hidden {self._hidden}: "
+                      "the answer depends on their guessed CPTs (see identifiable())", UserWarning, stacklevel=3)
+        return True
+
     def d_separated(self, x: Sequence[str] | str, y: Sequence[str] | str,
                     given: Sequence[str] | str = ()) -> bool:
         """Whether x and y are d-separated by `given` in the graph. True means
@@ -684,7 +729,7 @@ class BayesNet:
         notation = f"P({', '.join(targets)}" + (f" | {_conditions_text(do, evidence)}" if do or evidence else "") + ")"
         return Distribution(targets, values, {v: self._states[v] for v in targets}, notation)
 
-    def _parse(self, text: str):
+    def _parse(self, text: str, states_optional: bool = False):
         s = text.strip()
         if s.startswith("P(") and s.endswith(")") and _balanced(s[2:-1]):
             s = s[2:-1]
@@ -708,7 +753,7 @@ class BayesNet:
                 assignments = [cond]
             for a in assignments:
                 name, state = self._parse_item(a, text)
-                if state is None:
+                if state is None and not states_optional:
                     raise ValueError(f"condition {name!r} needs a state, e.g. {name}={self._states[name][0]}: {text!r}")
                 if name in evidence or name in do:
                     raise ValueError(f"{name!r} appears twice in the conditions: {text!r}")
