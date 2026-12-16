@@ -1,6 +1,6 @@
 [project]
 name = "bayesq"
-version = "0.1.0"
+version = "0.2.0"
 description = "Query Bayesian networks the way you write them: P(X | e)."
 readme = "README.md"
 requires-python = ">=3.12"
