@@ -11,7 +11,10 @@ dependencies = [
 [dependency-groups]
 dev = [
     "pytest>=8",
-    # Reference implementations the tests compare against; not runtime deps.
+]
+# Reference implementations some tests compare against. Optional: without
+# them those tests are skipped. Run everything with: uv run --group oracle pytest
+oracle = [
     "pgmpy>=1.0,<2",
     "networkx>=3.4",
     "pandas>=2",

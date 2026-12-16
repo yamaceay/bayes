@@ -1,35 +1,22 @@
 """SEMANTICS.md §2: the same inputs give the same outputs as pgmpy.
 
-pgmpy is a test-only dependency: it is the reference implementation the
-engine replaced, so results, attributes and printed tables must match it.
+pgmpy is the reference implementation the engine replaced, so results,
+attributes and printed tables must match it. It is in the optional 'oracle'
+dependency group; without it this module is skipped.
 """
 import warnings
 
 import numpy as np
 import pytest
-from conftest import random_query, random_specs
+from conftest import random_query, random_specs, to_pgmpy
 
 from bayesq import BayesNet
 
+pytest.importorskip('pgmpy', reason="needs the 'oracle' group: uv run --group oracle pytest")
+
 with warnings.catch_warnings():
     warnings.simplefilter('ignore')
-    from pgmpy.factors.discrete import TabularCPD
-    from pgmpy.inference import VariableElimination
-    from pgmpy.models import DiscreteBayesianNetwork
     from pgmpy.utils import get_example_model
-
-
-def to_pgmpy(specs):
-    cards = {v: len(s['values']) for v, s in specs.items()}
-    edges = [(p, v) for v, s in specs.items() for p in s.get('parents', [])]
-    model = DiscreteBayesianNetwork(edges)
-    model.add_nodes_from(cards)
-    for v, s in specs.items():
-        parents = s.get('parents', [])
-        model.add_cpds(TabularCPD(v, cards[v], s['values'],
-                                  evidence=parents or None,
-                                  evidence_card=[cards[p] for p in parents] or None))
-    return VariableElimination(model)
 
 
 def from_pgmpy(model):

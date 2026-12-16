@@ -4,14 +4,9 @@ from fractions import Fraction as F
 
 import numpy as np
 import pytest
-from conftest import brute_query, random_query, random_specs
+from conftest import brute_query, oracle, random_query, random_specs, to_pgmpy
 
 from bayesq import BayesNet
-
-with warnings.catch_warnings():
-    warnings.simplefilter('ignore')
-    from pgmpy.inference import CausalInference
-    from test_pgmpy_parity import to_pgmpy
 
 
 def descendants(specs, roots):
@@ -145,7 +140,7 @@ def test_do_without_evidence_matches_pgmpy(seed):
     rng = np.random.default_rng(14000 + seed)
     specs, names, _ = random_specs(rng, n_min=3)
     net = BayesNet(specs)
-    causal = CausalInference(to_pgmpy(specs).model)
+    causal = oracle().CausalInference(to_pgmpy(specs).model)
     x = names[int(rng.integers(len(names)))]
     candidates = [v for v in names if v != x]
     q = [candidates[int(rng.integers(len(candidates)))]]
@@ -170,7 +165,7 @@ def test_pgmpy_disagrees_with_definition_when_evidence_is_given():
     ours = BayesNet(specs).predict_proba('Y', {'E': 1}, do={'X': 1}).values
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        theirs = CausalInference(to_pgmpy(specs).model).query(
+        theirs = oracle().CausalInference(to_pgmpy(specs).model).query(
             ['Y'], do={'X': 1}, evidence={'E': 1}, show_progress=False).values
     np.testing.assert_allclose(ours, truth, atol=1e-12)
     assert not np.allclose(theirs, truth, atol=1e-3)

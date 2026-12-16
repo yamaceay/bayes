@@ -3,15 +3,9 @@ import warnings
 
 import numpy as np
 import pytest
-from conftest import random_specs
+from conftest import oracle, random_specs
 
 from bayesq import BayesNet
-
-with warnings.catch_warnings():
-    warnings.simplefilter('ignore')
-    import pandas as pd
-    from pgmpy.estimators import BayesianEstimator, MaximumLikelihoodEstimator
-    from pgmpy.models import DiscreteBayesianNetwork
 
 ROWS = [
     {'A': 'x', 'B': 'lo'},
@@ -64,7 +58,7 @@ def test_fit_returns_net_and_replaces_given_cpts():
 
 
 def test_dataframe_and_extra_columns():
-    df = pd.DataFrame(ROWS).assign(Unused=range(5))
+    df = oracle().pd.DataFrame(ROWS).assign(Unused=range(5))
     assert BayesNet({'A': [], 'B': 'A'}).fit(df).P('B=hi | A=y') == pytest.approx(2 / 3)
 
 
@@ -108,6 +102,9 @@ def sample(rng, specs, names, n):
 @pytest.mark.parametrize('seed', range(40))
 @pytest.mark.parametrize('alpha', [0, 1, 0.5])
 def test_matches_pgmpy(seed, alpha):
+    o = oracle()
+    pd, DiscreteBayesianNetwork = o.pd, o.DiscreteBayesianNetwork
+    MaximumLikelihoodEstimator, BayesianEstimator = o.MaximumLikelihoodEstimator, o.BayesianEstimator
     rng = np.random.default_rng(40000 + seed)
     specs, names, cards = random_specs(rng, n_min=2, n_max=5)
     rows = sample(rng, specs, names, int(rng.integers(5, 60)))
@@ -132,6 +129,8 @@ def test_matches_pgmpy(seed, alpha):
 
 @pytest.mark.parametrize('seed', range(20))
 def test_inferred_states_match_pgmpy(seed):
+    o = oracle()
+    pd, DiscreteBayesianNetwork, MaximumLikelihoodEstimator = o.pd, o.DiscreteBayesianNetwork, o.MaximumLikelihoodEstimator
     rng = np.random.default_rng(41000 + seed)
     specs, names, _ = random_specs(rng, n_min=2, n_max=4)
     words = ['pear', 'apple', 'fig', 'kiwi', 'date']

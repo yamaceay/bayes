@@ -1,15 +1,14 @@
 """SEMANTICS.md §5: d-separation."""
 import itertools
 
-import networkx as nx
 import numpy as np
 import pytest
-from conftest import brute_joint, random_specs
+from conftest import brute_joint, oracle, random_specs
 
 from bayesq import BayesNet
 
 
-def graph(specs):
+def graph(specs, nx):
     g = nx.DiGraph()
     g.add_nodes_from(specs)
     g.add_edges_from((p, v) for v, s in specs.items() for p in s['parents'])
@@ -30,8 +29,9 @@ def random_sets(rng, names):
 def test_matches_networkx(seed):
     rng = np.random.default_rng(20000 + seed)
     specs, names, _ = random_specs(rng, n_min=3, n_max=9, max_card=2)
+    nx = oracle().nx
     model = BayesNet(specs)
-    g = graph(specs)
+    g = graph(specs, nx)
     for _ in range(5):
         x, y, z = random_sets(rng, names)
         if not y:

@@ -47,21 +47,23 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "pytest" },
+]
+oracle = [
     { name = "networkx" },
     { name = "pandas" },
     { name = "pgmpy" },
-    { name = "pytest" },
 ]
 
 [package.metadata]
 requires-dist = [{ name = "numpy", specifier = ">=1.26" }]
 
 [package.metadata.requires-dev]
-dev = [
+dev = [{ name = "pytest", specifier = ">=8" }]
+oracle = [
     { name = "networkx", specifier = ">=3.4" },
     { name = "pandas", specifier = ">=2" },
     { name = "pgmpy", specifier = ">=1.0,<2" },
-    { name = "pytest", specifier = ">=8" },
 ]
 
 [[package]]

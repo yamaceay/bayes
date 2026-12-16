@@ -4,17 +4,9 @@ import warnings
 
 import numpy as np
 import pytest
-from conftest import brute_query, random_query, random_specs
+from conftest import brute_query, oracle, random_query, random_specs, to_pgmpy
 
 from bayesq import BayesNet, Distribution
-
-with warnings.catch_warnings():
-    warnings.simplefilter('ignore')
-    import pandas as pd
-    from pgmpy.factors.discrete import TabularCPD
-    from pgmpy.inference import VariableElimination
-    from pgmpy.models import DiscreteBayesianNetwork
-    from test_pgmpy_parity import to_pgmpy
 
 WATER = {
     'Rain': {'states': ['no', 'yes'], 'cpt': {'yes': 0.2}},
@@ -103,6 +95,8 @@ def test_invalid_states(states, match):
 
 @pytest.mark.parametrize('seed', range(80))
 def test_random_named_networks_match_pgmpy(seed):
+    o = oracle()
+    DiscreteBayesianNetwork, TabularCPD, VariableElimination = o.DiscreteBayesianNetwork, o.TabularCPD, o.VariableElimination
     rng = np.random.default_rng(30000 + seed)
     specs, names, cards = random_specs(rng)
     named = name_states(rng, specs)
@@ -315,26 +309,42 @@ def test_predict_named_and_do(water):
     assert water.predict('GrassWet', do={'Sprinkler': 'on'}) == 'wet'
 
 
+def unique_best(specs, q, ev):
+    """The argmax assignment of P(q | ev) by brute force, or None on a tie."""
+    expected = brute_query(specs, q, ev)
+    flat = np.sort(expected.ravel())
+    if len(flat) > 1 and flat[-1] - flat[-2] < 1e-9:
+        return None
+    return dict(zip(q, (int(i) for i in np.unravel_index(np.argmax(expected), expected.shape))))
+
+
 @pytest.mark.parametrize('seed', range(80))
-def test_predict_matches_brute_force_and_pgmpy(seed):
+def test_predict_matches_brute_force(seed):
     rng = np.random.default_rng(33000 + seed)
     specs, names, cards = random_specs(rng)
     net = BayesNet(specs)
-    engine = to_pgmpy(specs)
     for _ in range(3):
         q, ev, _ = random_query(rng, names, cards)
-        expected = brute_query(specs, q, ev)
-        flat = np.sort(expected.ravel())
-        if len(flat) > 1 and flat[-1] - flat[-2] < 1e-9:
-            continue  # tie: pgmpy's order may differ
-        best = dict(zip(q, (int(i) for i in np.unravel_index(np.argmax(expected), expected.shape))))
-        ours = net.predict(q, ev)
-        assert ours == best
-        with warnings.catch_warnings():
-            warnings.simplefilter('ignore')
-            assert ours == engine.map_query(q, evidence=ev or None, show_progress=False)
+        best = unique_best(specs, q, ev)
+        if best is None:
+            continue
+        assert net.predict(q, ev) == best
         if len(q) == 1:
             assert net.predict(q[0], ev) == best[q[0]]
+
+
+@pytest.mark.parametrize('seed', range(80))
+def test_predict_matches_pgmpy(seed):
+    rng = np.random.default_rng(33000 + seed)
+    specs, names, cards = random_specs(rng)
+    net, engine = BayesNet(specs), to_pgmpy(specs)
+    for _ in range(3):
+        q, ev, _ = random_query(rng, names, cards)
+        if unique_best(specs, q, ev) is None:
+            continue  # tie: pgmpy's order may differ
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            assert net.predict(q, ev) == engine.map_query(q, evidence=ev or None, show_progress=False)
 
 
 # §3b batches
@@ -352,7 +362,7 @@ def test_batch_drops_target_and_missing(water):
 
 
 def test_batch_from_dataframe(water):
-    df = pd.DataFrame({'Rain': ['no', 'yes'], 'GrassWet': ['wet', 'dry'], 'Sprinkler': ['off', None]})
+    df = oracle().pd.DataFrame({'Rain': ['no', 'yes'], 'GrassWet': ['wet', 'dry'], 'Sprinkler': ['off', None]})
     assert water.predict('Rain', df) == [water.predict('Rain', {'GrassWet': 'wet', 'Sprinkler': 'off'}),
                                          water.predict('Rain', {'GrassWet': 'dry'})]
     assert water.predict(['Rain', 'Sprinkler'], df)[1] == water.predict(['Rain', 'Sprinkler'], {'GrassWet': 'dry'})

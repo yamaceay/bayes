@@ -5,9 +5,13 @@ definitions in SEMANTICS.md. It is deliberately naive (no pruning, no
 elimination order) so it is easy to check by reading.
 """
 import itertools
+import pathlib
 import string
+import types
+import warnings
 
 import numpy as np
+import pytest
 
 
 def random_specs(rng, n_min=2, n_max=7, max_card=3, max_parents=3, zero_prob=0.0):
@@ -90,3 +94,51 @@ def random_query(rng, names, cards, max_query=3, max_evidence=3):
 
 def all_assignments(cards, variables):
     return itertools.product(*[range(cards[v]) for v in variables])
+
+
+# Reference implementations, from the optional 'oracle' dependency group.
+
+def oracle():
+    """pgmpy, networkx and pandas, the libraries some tests compare against.
+    Skips the calling test when they are not installed."""
+    for name in ('pgmpy', 'networkx', 'pandas'):
+        pytest.importorskip(name, reason="needs the 'oracle' group: uv run --group oracle pytest")
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        import networkx
+        import pandas
+        import pgmpy
+        from pgmpy.estimators import BayesianEstimator, MaximumLikelihoodEstimator
+        from pgmpy.factors.discrete import TabularCPD
+        from pgmpy.inference import CausalInference, VariableElimination
+        from pgmpy.models import DiscreteBayesianNetwork
+        from pgmpy.readwrite import BIFReader
+        from pgmpy.utils import get_example_model
+    return types.SimpleNamespace(
+        nx=networkx, pd=pandas, BayesianEstimator=BayesianEstimator,
+        MaximumLikelihoodEstimator=MaximumLikelihoodEstimator, TabularCPD=TabularCPD,
+        CausalInference=CausalInference, VariableElimination=VariableElimination,
+        DiscreteBayesianNetwork=DiscreteBayesianNetwork, BIFReader=BIFReader,
+        get_example_model=get_example_model,
+        bundled_bif=sorted((pathlib.Path(pgmpy.__file__).parent / 'utils' / 'example_models').glob('*.bif.gz')),
+    )
+
+
+def to_pgmpy(specs):
+    """A random-spec network as a pgmpy VariableElimination engine."""
+    o = oracle()
+    cards = {v: len(s['values']) for v, s in specs.items()}
+    model = o.DiscreteBayesianNetwork([(p, v) for v, s in specs.items() for p in s.get('parents', [])])
+    model.add_nodes_from(cards)
+    for v, s in specs.items():
+        parents = s.get('parents', [])
+        model.add_cpds(o.TabularCPD(v, cards[v], s['values'], evidence=parents or None,
+                                    evidence_card=[cards[p] for p in parents] or None))
+    return o.VariableElimination(model)
+
+
+def quietly(fn, *args, **kwargs):
+    """Call a pgmpy function without its deprecation warnings."""
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        return fn(*args, **kwargs)

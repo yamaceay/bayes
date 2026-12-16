@@ -5,23 +5,24 @@ import warnings
 
 import numpy as np
 import pytest
+from conftest import oracle
 
 from bayesq import BayesNet
 
-with warnings.catch_warnings():
-    warnings.simplefilter('ignore')
-    import pgmpy
-    from pgmpy.readwrite import BIFReader
-
-BUNDLED = sorted((pathlib.Path(pgmpy.__file__).parent / 'utils' / 'example_models').glob('*.bif.gz'))
+try:
+    import pgmpy as _pgmpy  # only to find the bnlearn files it ships with
+    BUNDLED = sorted((pathlib.Path(_pgmpy.__file__).parent / 'utils' / 'example_models').glob('*.bif.gz'))
+except ImportError:
+    BUNDLED = []
 
 
 def test_all_bundled_networks_found():
-    assert len(BUNDLED) == 24
+    assert len(oracle().bundled_bif) == 24
 
 
 @pytest.mark.parametrize('path', BUNDLED, ids=lambda p: p.name.split('.')[0])
 def test_matches_pgmpy_reader(path):
+    BIFReader = oracle().BIFReader
     ours = BayesNet.read_bif(path)
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
@@ -35,7 +36,7 @@ def test_matches_pgmpy_reader(path):
 
 
 def test_asia_query():
-    path = next(p for p in BUNDLED if p.name.startswith('asia'))
+    path = next(p for p in oracle().bundled_bif if p.name.startswith('asia'))
     asia = BayesNet.read_bif(path)
     # A small check by hand: P(tub=yes) = 0.01 * 0.05 + 0.99 * 0.01.
     assert asia.P('tub=yes') == pytest.approx(0.01 * 0.05 + 0.99 * 0.01)

@@ -34,10 +34,10 @@ net = BayesNet({
                           ('yes', 'off'): {'wet': 0.8}, ('yes', 'on'): {'wet': 0.99}}},
 })
 
-net.P("Rain=yes | GrassWet=wet")                    # 0.358
-net.predict('Rain', {'GrassWet': 'wet'})            # 'no'
-net.predict_proba('Rain', {'GrassWet': 'wet'})['yes']   # 0.358
-net.P("GrassWet=wet | do(Sprinkler=on)")            # 0.918: what turning the sprinkler on does
+net.P("Rain=yes | GrassWet=wet")                  # a probability
+net.predict('Rain', {'GrassWet': 'wet'})          # Rain's most likely state
+net.predict_proba('Rain', {'GrassWet': 'wet'})    # its whole distribution
+net.P("GrassWet=wet | do(Sprinkler=on)")          # what turning the sprinkler on does
 ```
 
 ## Defining a network
@@ -61,15 +61,14 @@ A network is a dict from each variable to its spec:
 rows = [{'Rain': 'yes', 'GrassWet': 'wet'}, {'Rain': 'no', 'GrassWet': 'dry'},
         {'Rain': 'no', 'GrassWet': 'wet'}, {'Rain': 'no', 'GrassWet': 'dry'}]
 learned = BayesNet({'Rain': [], 'GrassWet': 'Rain'}).fit(rows)
-learned.P("GrassWet=wet | Rain=no")                 # 0.333
-smoothed = BayesNet({'Rain': [], 'GrassWet': 'Rain'}).fit(rows, pseudo_count=1)
-smoothed.P("GrassWet=wet | Rain=no")                # 0.4
+learned.P("GrassWet=wet | Rain=no")               # the share of rainless days with wet grass
+smoothed = BayesNet({'Rain': [], 'GrassWet': 'Rain'}).fit(rows, pseudo_count=1)   # adds 1 to every count
 ```
 
 **Read a real network** in the BIF format of the [bnlearn repository](https://www.bnlearn.com/bnrepository/):
 
 ```python
-asia = BayesNet.read_bif('asia.bif')                # .bif or .bif.gz
+asia = BayesNet.read_bif('asia.bif')              # .bif or .bif.gz
 ```
 
 ## Asking questions
@@ -87,7 +86,7 @@ asia = BayesNet.read_bif('asia.bif')                # .bif or .bif.gz
 **Batches.** Pass a list of dicts or a DataFrame as the evidence to get one answer per row. In each row the target's own column and missing values (`None`, NaN) are ignored, so a test set can be passed as it is:
 
 ```python
-net.predict('Rain', [{'GrassWet': 'wet'}, {'GrassWet': 'wet', 'Sprinkler': 'off'}])   # ['no', 'yes']
+net.predict('Rain', [{'GrassWet': 'wet'}, {'GrassWet': 'wet', 'Sprinkler': 'off'}])   # a list, one state per row
 ```
 
 ## Why did the belief change?
@@ -96,19 +95,16 @@ net.predict('Rain', [{'GrassWet': 'wet'}, {'GrassWet': 'wet', 'Sprinkler': 'off'
 
 ```python
 print(net.explain('Rain=yes', {'GrassWet': 'wet', 'Sprinkler': 'on'}))
-# P(Rain=yes) went from 20.0% to 0.7% (-5.18 bits)
-#   Sprinkler=on  -5.83 bits
-#   GrassWet=wet  +0.65 bits
 ```
 
-Wet grass makes rain more likely, but seeing the sprinkler on pulls it down hard: the sprinkler explains the wet grass away.
+This prints the belief before and after the evidence, then each item's share. Here wet grass pushes rain up, and the sprinkler being on pulls it down: the sprinkler explains the wet grass away.
 
 ## What should I check next?
 
 `rank_observations` ranks the unobserved variables by how much observing each would tell you about a target (expected information gain, in bits):
 
 ```python
-net.rank_observations('Rain', {'GrassWet': 'wet'})  # [('Sprinkler', 0.903)]
+net.rank_observations('Rain', {'GrassWet': 'wet'})   # [(variable, bits), ...], most useful first
 ```
 
 `examples/05_flaky_ci.py` puts these together: *is my CI flaky, or is my code broken?*
@@ -146,4 +142,8 @@ A `Distribution` also has pgmpy's `DiscreteFactor` attributes (`variables`, `car
 uv run pytest
 ```
 
-pgmpy, networkx and pandas are test-only dependencies: the tests compare answers with them and with brute-force enumeration. Every code block in this README runs in the tests, and every number in its comments is checked.
+This runs the tests that check bayesq against the definitions themselves: brute-force enumeration, hand-computed textbook numbers and mathematical properties. Some tests also compare with reference libraries (pgmpy, networkx, pandas). Those are in the optional `oracle` group and are skipped without it; to run everything:
+
+```sh
+uv run --group oracle pytest
+```
