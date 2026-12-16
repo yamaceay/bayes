@@ -9,6 +9,7 @@ const S = {
   py: null,            // the playground Python module
   info: null,          // {variables, states, parents}
   beliefs: null,       // {variable: [p, ...]}
+  other: null,         // the beliefs with seen and set swapped, for comparison
   evidence: {},        // {variable: state index}
   doing: {},           // {variable: state index}
   mode: "observe",
@@ -120,6 +121,14 @@ function update() {
     return false;
   }
   S.beliefs = result.ok;
+  // The same clicks with seen and set swapped: drawn as dashed outlines, so
+  // the difference between seeing and doing is visible on every node.
+  S.other = null;
+  if (Object.keys(S.evidence).length + Object.keys(S.doing).length) {
+    const swapped = call("beliefs", S.doing, S.evidence);
+    if (!swapped.error) S.other = swapped.ok;
+  }
+  renderModeNote();
   if (S.pathTo) {
     const p = call("active_path", S.focus, S.pathTo, Object.keys(S.evidence));
     S.path = p.ok || null;
@@ -149,6 +158,7 @@ function toggle(variable, index) {
 // Layout: layers by longest path from a root, ordered to reduce crossings.
 
 const ROW = 19, HEAD = 28, PAD = 8, GAP_X = 36, GAP_Y = 64;
+const NUMBERS = 92;   // room for "35.8% (20.0%)": the belief and, when it differs, the other mode's
 
 function layout() {
   const { variables, parents, states } = S.info;
@@ -173,7 +183,7 @@ function layout() {
     ctx.font = "12px system-ui, sans-serif";
     const label = Math.max(...states[v].map(textWidth));
     S.size[v] = {
-      w: Math.ceil(Math.max(title, label + 64 + 46 + 3 * PAD)),
+      w: Math.ceil(Math.max(title, label + 80 + NUMBERS + 3 * PAD)),
       h: HEAD + ROW * states[v].length + PAD,
       label: Math.ceil(label),
     };
@@ -274,7 +284,13 @@ function render() {
       const cls = ["edge"];
       if (c in S.doing) cls.push("cut");
       if (onPath(p, c)) cls.push("path");
-      el("path", { d: edgePath(p, c, slot, ps.length), class: cls.join(" "), "marker-end": "url(#arrow)" }, edges);
+      const path = el("path", { d: edgePath(p, c, slot, ps.length), class: cls.join(" "), "marker-end": "url(#arrow)" }, edges);
+      if (c in S.doing) {   // mark the cut arrow in its middle
+        const mid = path.getPointAtLength(path.getTotalLength() / 2);
+        const cross = el("text", { class: "cross", x: mid.x, y: mid.y + 4, "text-anchor": "middle" }, edges);
+        cross.textContent = "✕";
+        el("title", {}, cross).textContent = `Cut: setting ${c} means ${p} no longer decides it.`;
+      }
     });
   }
 
@@ -292,7 +308,7 @@ function render() {
     title.textContent = v + (v in S.doing ? "  (set)" : "");
     title.addEventListener("pointerdown", (e) => startDrag(e, v));
 
-    const barX = PAD + label + 10, barW = w - barX - 46 - PAD;
+    const barX = PAD + label + 10, barW = w - barX - NUMBERS - PAD;
     states[v].forEach((s, i) => {
       const p = S.beliefs[v][i];
       const fixed = (S.evidence[v] === i) || (S.doing[v] === i);
@@ -302,11 +318,21 @@ function render() {
       t.textContent = s;
       el("rect", { class: "track", x: barX, y: 4, width: barW, height: 10, rx: 2 }, row);
       el("rect", { class: "bar", x: barX, y: 4, width: Math.max(0, barW * p), height: 10, rx: 2 }, row);
+      const q = S.other && !(v in S.evidence) && !(v in S.doing) ? S.other[v][i] : null;
+      if (q !== null && Math.abs(q - p) > 0.0005) {
+        el("rect", { class: "ghost " + otherKind(), x: barX, y: 3, width: Math.max(1, barW * q), height: 12, rx: 2 }, row);
+      }
       const pct = el("text", { class: "pct", x: w - PAD, y: 13, "text-anchor": "end" }, row);
       pct.textContent = formatPct(p);
+      if (q !== null && Math.abs(q - p) > 0.0005) {
+        const alt = el("tspan", { class: "alt " + otherKind() }, pct);
+        alt.textContent = ` (${formatPct(q)})`;
+      }
       row.addEventListener("click", () => toggle(v, i));
       const tip = el("title", {}, row);
-      tip.textContent = `P(${v}=${s}${conditionsText()}) = ${p.toPrecision(6)}\nClick to ${fixed ? "clear" : (S.mode === "do" ? "set by intervention" : "observe")}.`;
+      tip.textContent = `P(${v}=${s}${conditionsText()}) = ${p.toPrecision(6)}`
+        + (q !== null && Math.abs(q - p) > 0.0005 ? `\n${otherLabel()}: ${formatPct(q)}` : "")
+        + `\nClick to ${fixed ? "clear" : (S.mode === "do" ? "set by intervention" : "observe")}.`;
     });
   }
 }
@@ -624,6 +650,39 @@ const MODE_NOTES = {
   do: "Intervene: you made it so. Only what it causes changes; its causes don't.",
 };
 
+// What the dashed outlines show: the clicks with seen and set swapped.
+function otherKind() {
+  const seen = Object.keys(S.evidence).length, set = Object.keys(S.doing).length;
+  return seen && !set ? "as-do" : set && !seen ? "as-seen" : "swapped";
+}
+function otherLabel() {
+  return { "as-do": "if intervened instead", "as-seen": "if observed instead", swapped: "with seen and set swapped" }[otherKind()];
+}
+
+function renderModeNote() {
+  const note = $("mode-note");
+  const clicked = [...Object.keys(S.evidence), ...Object.keys(S.doing)];
+  if (!clicked.length || !S.beliefs) {
+    note.textContent = MODE_NOTES[S.mode] + " Click a state to try it.";
+    return;
+  }
+  if (!S.other) {
+    note.textContent = MODE_NOTES[S.mode] + " (The other mode would be impossible here, so there is nothing to compare.)";
+    return;
+  }
+  const differs = S.info.variables.some((v) => S.beliefs[v].some((p, i) => Math.abs(p - S.other[v][i]) > 0.0005));
+  if (differs) {
+    const legend = { "as-do": "Dashed outlines: what Intervene would show.", "as-seen": "Dashed outlines: what Observe would show.",
+                     swapped: "Dashed outlines: with seen and set swapped." }[otherKind()];
+    note.textContent = MODE_NOTES[S.mode] + " " + legend;
+    return;
+  }
+  const roots = clicked.filter((v) => !S.info.parents[v].length);
+  note.textContent = roots.length === clicked.length
+    ? `Same answer either way: ${roots.join(" and ")} ${roots.length > 1 ? "have" : "has"} no causes in this network, so seeing and setting agree. Try a variable with arrows into it.`
+    : "Same answer either way here: what causes the clicked variables doesn't affect anything else shown.";
+}
+
 // Switching the mode also switches what is already clicked, so one click
 // compares seeing with setting.
 function setMode(mode) {
@@ -642,7 +701,7 @@ function setMode(mode) {
   $("mode-observe").classList.toggle("on", mode === "observe");
   $("mode-do").classList.toggle("on", mode === "do");
   $("mode-do").classList.toggle("do", mode === "do");
-  $("mode-note").textContent = MODE_NOTES[mode];
+  renderModeNote();
   if (S.info && S.beliefs) render();
 }
 
@@ -659,6 +718,6 @@ function flip(v, isDo) {
     setStatus(message + " — that click was undone.", true);
   }
 }
-$("mode-note").textContent = MODE_NOTES.observe;
+renderModeNote();
 
 boot();

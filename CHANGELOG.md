@@ -5,6 +5,11 @@ what changed between releases.
 
 ## Unreleased
 
+- Playground: seeing and doing are compared on the graph. Each changed belief
+  shows the other mode's value as a dashed outline and a coloured number, cut
+  arrows are drawn in orange with a cross, and when both modes agree the
+  page says why (for example, the variable has no causes).
+
 - `scripts/release.sh --prerelease vX.Y.Z-label` makes a GitHub pre-release
   that stays off PyPI; the publish workflow skips pre-releases.
 

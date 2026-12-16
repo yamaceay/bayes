@@ -208,7 +208,13 @@ label.small { font-size: 13px; color: var(--muted); }
 
 svg.graph { display: block; margin-top: 76px; }
 svg.graph .edge { fill: none; stroke: var(--muted); stroke-width: 1.4; opacity: .55; }
-svg.graph .edge.cut { stroke-dasharray: 4 4; opacity: .25; }
+svg.graph .edge.cut { stroke: var(--do); stroke-dasharray: 5 4; opacity: .85; }
+svg.graph text.cross { fill: var(--do); font: 700 13px var(--sans); cursor: help; }
+svg.graph .node rect.ghost { fill: none; stroke-width: 1.5; stroke-dasharray: 3 2; pointer-events: none; }
+svg.graph .node rect.ghost.as-do { stroke: var(--do); }
+svg.graph .node rect.ghost.as-seen, svg.graph .node rect.ghost.swapped { stroke: var(--accent); }
+svg.graph .node text.pct tspan.alt.as-do { fill: var(--do); }
+svg.graph .node text.pct tspan.alt.as-seen, svg.graph .node text.pct tspan.alt.swapped { fill: var(--accent); }
 svg.graph .edge.path { stroke: var(--accent); stroke-width: 3; opacity: 1; }
 svg.graph .node rect.box { fill: var(--panel); stroke: var(--line); stroke-width: 1.2; filter: drop-shadow(0 1px 3px rgba(0,0,0,.08)); }
 svg.graph .node.focus rect.box { stroke: var(--accent); stroke-width: 2.2; }
