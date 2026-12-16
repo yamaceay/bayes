@@ -28,6 +28,7 @@
   <a href="#defining">Defining a network</a>
   <a class="sub" href="#cpt">cpt and values</a>
   <a class="sub" href="#bn-format">The .bn format</a>
+  <a class="sub" href="#uncertain">How sure is a number?</a>
   <a class="sub" href="#bif">BIF files</a>
   <a class="sub" href="#fit">Learning from data</a>
   <a href="#asking">Asking questions</a>
@@ -133,6 +134,20 @@ P(GrassWet=wet | Rain=yes, Sprinkler=on) = 0.99</pre>
   <li>Names and states with spaces or punctuation go in double quotes: <code>"Grass wet": "very dry", wet</code>. A bare state that is a whole number, like <code>3</code>, is an <code>int</code>; <code>"3"</code> is a string.</li>
 </ul>
 <p>Every mistake is reported with its line number, for example <code>line 5: 'Wet' has parents [] here but ['Rain'] on line 4</code>.</p>
+
+<h3 id="uncertain">How sure is a number?</h3>
+<p>"0.2" from forty cases is less certain than "0.2" from four thousand. Say how many cases a column rests on, and every answer can come with a range:</p>
+<pre>P(Rain=yes) = 0.2 from 40                        <span class="c"># in a .bn file</span>
+{<span class="s">'Rain'</span>: {<span class="s">'states'</span>: [<span class="s">'no'</span>, <span class="s">'yes'</span>], <span class="s">'cpt'</span>: {<span class="s">'yes'</span>: 0.2}, <span class="s">'cases'</span>: 40}}   <span class="c"># in Python</span>
+
+net.P(<span class="s">"Rain=yes | GrassWet=wet"</span>)              <span class="c"># one number, as always</span>
+net.interval(<span class="s">"Rain=yes | GrassWet=wet"</span>)       <span class="c"># (low, high): a 90% credible interval</span></pre>
+<ul>
+  <li>Each column with <code>n</code> cases is treated as a Beta (a Dirichlet for more states) centred on its numbers. <code>interval</code> draws 1,000 networks from those and reports the middle 90% of their answers (<code>level=</code>, <code>samples=</code>, <code>seed=</code>).</li>
+  <li><code>fit</code> records the case counts itself, so a learned network knows how much data each number came from.</li>
+  <li>Columns without a count are taken as exact. <code>from 0</code> means "no idea": every value is equally likely.</li>
+  <li><code>bayesq query</code> prints the interval next to the answer whenever the model has case counts.</li>
+</ul>
 <pre>net = BayesNet.read_bn(<span class="s">'sprinkler.bn'</span>)      <span class="c"># or BayesNet.parse_bn(text)</span>
 text = net.to_bn()                         <span class="c"># any network, back to text</span></pre>
 <p><code>to_bn()</code> writes exact values, so reading the text back gives the same network exactly. Use it to save a network learned with <code>fit</code>.</p>
@@ -357,6 +372,7 @@ d.conclusions    <span class="c"># [(text, old, new), ...]</span>
   <tr><td><code>predict(target, evidence=None, do=None)</code></td><td>the most likely state; a dict for several targets; a list for a batch</td></tr>
   <tr><td><code>predict_proba(target, evidence=None, do=None)</code></td><td>a <code>Distribution</code>; a list for a batch</td></tr>
   <tr><td><code>explain(target, evidence, do=None, samples=None, seed=0)</code></td><td>an <code>Explanation</code></td></tr>
+  <tr><td><code>interval(query, level=0.9, samples=1000, seed=0)</code></td><td>a credible interval <code>(low, high)</code> from the case counts</td></tr>
   <tr><td><code>identifiable(query, hidden=None)</code></td><td>whether data without the hidden variables can answer a do() question</td></tr>
   <tr><td><code>hidden</code></td><td>the variables the last <code>fit</code> never saw</td></tr>
   <tr><td><code>rank_observations(target, evidence=None, do=None, candidates=None)</code></td><td><code>[(variable, bits), …]</code></td></tr>

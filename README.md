@@ -190,6 +190,10 @@ net.sensitivity("Rain=yes | GrassWet=wet")   # [(CPT entry, value), ...], most i
 
 Spend your effort on the numbers at the top of the list.
 
+## How sure is the answer?
+
+Give a column the number of cases it rests on (`'cases': 40` in Python, `P(Rain=yes) = 0.2 from 40` in a `.bn` file; `fit` records them itself), and `net.interval("Rain=yes | GrassWet=wet")` returns a 90% credible interval instead of a single number.
+
 ## Belief tests
 
 `P()` makes the knowledge in a network testable. Keep the conclusions it must preserve in ordinary tests, so that a CPT change which breaks one fails CI:
@@ -241,6 +245,7 @@ Seeing the effect connects its causes: if the grass is wet and it didn't rain, t
 | `BayesNet.read_bif(path)`, `parse_bif(text)` | read a BIF network |
 | `fit(data, pseudo_count=0, max_iter=200, tol=1e-6, seed=0, intervened=None)` | learn every CPT, with gaps, hidden variables (EM) and experiments; returns the network |
 | `log_likelihood(data)` | how well the network explains the data, in nats |
+| `interval(query, level=0.9, samples=1000, seed=0)` | a credible interval `(low, high)` from the CPT columns' case counts |
 | `identifiable(query, hidden=None)` | whether data without the hidden variables can answer a `do()` question |
 | `P(text)` | evaluate a probability string |
 | `predict(target, evidence=None, do=None)` | most likely state(s) |

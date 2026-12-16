@@ -47,7 +47,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(answer)
             else:
                 text = args.query.strip()
-                print(f"{text if text.startswith('P(') else f'P({text})'} = {answer:.4f}")
+                shown = f"{text if text.startswith('P(') else f'P({text})'} = {answer:.4f}"
+                if net.cases:
+                    low, high = net.interval(args.query)
+                    shown += f" (90% credible interval {low:.4f} to {high:.4f})"
+                print(shown)
             return 0
         targets, assignment, evidence, do = net._parse(args.query)
         if len(targets) != 1 or not assignment:

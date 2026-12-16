@@ -63,6 +63,10 @@ class BayesNet:
                                  "give them 'states' or a CPT")
             values = s["values"] if "values" in s else _cpt_values(v, s["cpt"], self._parents[v], self._states)
             self._cpts[v] = _cpt(v, values, self._parents[v], self._states)
+        self._cases: Dict[str, List[float | None]] = {}
+        for v, s in specs.items():
+            if s.get("cases") is not None:
+                self._cases[v] = self._read_cases(v, s["cases"])
 
     @classmethod
     def read_bif(cls, path: str | os.PathLike) -> BayesNet:
@@ -99,10 +103,13 @@ class BayesNet:
             lines.append("")
             flat = self.values(v)
             combos = itertools.product(*[self._states[p] for p in parents])
+            counts = self._cases.get(v)
             for col, combo in enumerate(combos):
                 cond = ", ".join(f"{_bn_token(p)}={_bn_token(s, state=True)}" for p, s in zip(parents, combo))
                 numbers = ", ".join(repr(float(x)) for x in flat[:, col])
-                lines.append(f"P({_bn_token(v)}" + (f" | {cond}" if cond else "") + f") = {numbers}")
+                n = counts[col] if counts else None
+                tail = "" if n is None else f" from {int(n) if float(n).is_integer() else repr(float(n))}"
+                lines.append(f"P({_bn_token(v)}" + (f" | {cond}" if cond else "") + f") = {numbers}{tail}")
         return "\n".join(lines) + "\n"
 
     # Inspection
@@ -118,6 +125,30 @@ class BayesNet:
     @property
     def parents(self) -> Dict[str, List[str]]:
         return {v: list(p) for v, p in self._parents.items()}
+
+    @property
+    def cases(self) -> Dict[str, List[float | None]]:
+        """Each uncertain variable's case count per CPT column, None for a certain column (SEMANTICS.md §17)."""
+        return {v: list(c) for v, c in self._cases.items()}
+
+    def _read_cases(self, v: str, cases: Any) -> List[float | None]:
+        if self._cpts[v] is None:
+            raise ValueError(f"'cases' for {v!r} needs a CPT: give 'cpt' or 'values' too")
+        columns = self.values(v).shape[1]
+        given = [cases] * columns if not isinstance(cases, (list, tuple)) else list(cases)
+        if len(given) != columns:
+            raise ValueError(f"'cases' for {v!r} needs one per column: {columns}, got {len(given)}")
+        out: List[float | None] = []
+        for n in given:
+            if n is None:
+                out.append(None)
+                continue
+            if isinstance(n, bool) or not isinstance(n, (int, float, np.integer, np.floating)):
+                raise ValueError(f"'cases' for {v!r} must be a number of cases (or None); got {n!r}")
+            if not n >= 0:
+                raise ValueError(f"'cases' for {v!r} must be >= 0; got {n!r}")
+            out.append(float(n))
+        return out
 
     @property
     def experiments(self) -> List[List[str]]:
@@ -200,6 +231,7 @@ class BayesNet:
         shapes = {v: [len(states[u]) for u in [v, *self._parents[v]]] for v in variables}
 
         unseen: Dict[str, np.ndarray] = {}
+        cases: Dict[str, List[float | None]] = {}
 
         def m_step(counts: Dict[str, np.ndarray]) -> Dict[str, np.ndarray]:
             out = {}
@@ -207,6 +239,7 @@ class BayesNet:
             for v, c in counts.items():
                 k = c.shape[0]
                 totals = c.sum(axis=0) + k * pseudo_count
+                cases[v] = [float(n) for n in np.ravel(totals)]   # §17: the column's denominator
                 with np.errstate(invalid="ignore", divide="ignore"):
                     out[v] = np.where(totals > 0, (c + pseudo_count) / totals, 1.0 / k)
                 if (totals == 0).any():
@@ -244,6 +277,7 @@ class BayesNet:
             if group and group not in self._experiments:
                 self._experiments.append(group)
         self._cpts = {v: _cpt(v, tables[v].reshape(shapes[v][0], -1), self._parents[v], states) for v in variables}
+        self._cases = {v: cases[v] for v in variables}
         return self
 
     def _intervened_rows(self, intervened: Any, n: int) -> List[frozenset]:
@@ -391,6 +425,53 @@ class BayesNet:
         dist = self._query(targets, evidence, do or None)
         self._warn_if_unidentifiable(targets, evidence, do)
         return dist.get_value(**assignment) if assignment else dist
+
+    def interval(self, query: str, level: float = 0.9, samples: int = 1000, seed: int = 0) -> Tuple[float, float]:
+        """A central credible interval for a point query such as
+        "Rain=yes | Wet=wet", from the CPT columns' case counts, by sampling
+        networks (SEMANTICS.md §17)."""
+        if isinstance(level, bool) or not isinstance(level, (int, float)) or not 0 < level < 1:
+            raise ValueError(f"level must be between 0 and 1; got {level!r}")
+        if isinstance(samples, bool) or not isinstance(samples, (int, np.integer)) or samples < 2:
+            raise ValueError(f"samples must be an int >= 2; got {samples!r}")
+        targets, assignment, evidence, do = self._parse(query)
+        if len(targets) != 1:
+            raise ValueError(f"interval() needs one target state, like 'Rain=yes | Wet=wet'; got {query!r}")
+        if not assignment:
+            raise ValueError(f"interval() needs a target state, like {targets[0]}={self._states[targets[0]][0]}")
+        point = self._query(targets, evidence, do or None).get_value(**assignment)  # validates the query
+        if not self._cases:
+            return point, point
+        ev, dv = self._check_states(evidence), self._check_states(do)
+        target, state = targets[0], self._check_states(assignment)[targets[0]]
+        rng = np.random.default_rng(seed)
+        answers = []
+        for _ in range(samples):
+            cpts = dict(self._cpts)
+            for v in self._parents:
+                counts = self._cases.get(v)
+                if not counts:
+                    continue
+                names, table = self._cpts[v]
+                flat = table.reshape(table.shape[0], -1).copy()
+                for j, n in enumerate(counts):
+                    if n is None:
+                        continue
+                    p = flat[:, j]
+                    if n > 0:
+                        column = np.zeros_like(p)
+                        column[p > 0] = rng.dirichlet(n * p[p > 0])
+                    else:
+                        column = rng.dirichlet(np.ones(len(p)))
+                    flat[:, j] = column
+                cpts[v] = (names, flat.reshape(table.shape))
+            joint = self._joint_with_evidence([target], ev, dv, cpts)
+            if joint.sum() > 0:
+                answers.append(float(joint[state] / joint.sum()))
+        if not answers:
+            raise ImpossibleEvidence(f"the evidence in {query!r} is impossible in every sampled network")
+        low, high = np.quantile(answers, [(1 - level) / 2, (1 + level) / 2])
+        return float(low), float(high)
 
     def explain(self, target: str, evidence: Mapping[str, State] | None = None,
                 do: Mapping[str, State] | None = None, samples: int | None = None,

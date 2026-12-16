@@ -737,3 +737,53 @@ network; the two implementations agree on which questions fail; textbook
 cases: back-door, front-door, the bow, Napkin, instrument, and the
 conditional cases; the warning; errors; experiments making the bow
 identifiable).
+
+## 17. Uncertain probabilities: credible intervals
+
+A CPT column can say how sure it is: "about 0.3, **from 40 cases**". A column
+p = (p_1, ..., p_k) with case count n ≥ 0 stands for the Dirichlet
+distribution with concentration n·p_i on the entries with p_i > 0 (a Beta
+for two states); entries with p_i = 0 stay 0. Its mean is p, so every point
+answer (`P`, `predict`, ...) is unchanged. A column with n = 0 is the flat
+Dirichlet(1, ..., 1) over all states (nothing known). A column without a
+case count is certain.
+
+**Giving case counts.**
+
+- In a spec (§1): `'cases'` is one number ≥ 0 for every column, or a list
+  with one number or `None` (certain) per column, in the column order of
+  `values`. A wrong length, a negative number or `cases` without a CPT is a
+  `ValueError`.
+- In `.bn` (§12): a probability line may end with `from N`:
+  `P(Rain=yes) = 0.2 from 40`. N is a decimal number ≥ 0 and applies to that
+  line's column; several lines of one column may each give it only if they
+  give the same N. `to_bn()` writes `from N` on every column that has one
+  (as an integer when N is whole, else as a `repr` float).
+- By `fit` (§8): every column gets n = N(u) + k·α, the denominator of its
+  formula (expected counts under EM, where this ignores the extra
+  uncertainty from the missing values). With α > 0 this is exactly the
+  Bayesian posterior Dirichlet(N(x, u) + α).
+
+`net.cases` is a dict from each variable with case counts to its list (one
+entry per column, `None` for a certain column).
+
+**Intervals.** `net.interval(query, level=0.9, samples=1000, seed=0)` →
+`(low, high)` for a point query as in §6 (states on every target; `do(...)`
+allowed). It draws `samples` networks: `rng = numpy.random.default_rng(seed)`;
+for each sample, for each variable with case counts in definition order, for
+each column in column order with a count n: `rng.dirichlet(n·p)` over the
+entries with p > 0 if n > 0, else `rng.dirichlet(ones(k))`. It answers the
+query in each and returns the central interval, `numpy.quantile` of the
+answers at (1 - level)/2 and (1 + level)/2. A sample in which the evidence
+is impossible (a tiny concentration can draw an exact 0) is left out; if all
+are, `ImpossibleEvidence`. With no case counts anywhere both ends equal
+`P(query)`. `level` must be in (0, 1) and `samples` an int ≥ 2.
+
+**Command line.** `bayesq query` adds the interval to a point answer when the
+network has case counts: `P(...) = 0.4123 (90% credible interval 0.3100 to
+0.4800)`.
+
+Tests: `test_uncertain.py` (an independent sampler following the spec with
+the same seed, Beta quantiles from scipy for single columns given by hand
+and learned by `fit`, certain networks, `.bn` round trips with `from`, the
+command, errors).

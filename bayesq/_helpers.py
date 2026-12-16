@@ -12,7 +12,7 @@ State = Any  # a str or an int
 
 _Table = Tuple[Tuple[str, ...], np.ndarray]  # (variables, array with one axis per variable)
 
-_SPEC_KEYS = {"parents", "states", "cpt", "values"}
+_SPEC_KEYS = {"parents", "states", "cpt", "values", "cases"}
 
 # Building a network
 

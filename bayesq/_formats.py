@@ -196,6 +196,16 @@ class _BnLine:
             raise self.error(f"probabilities must be >= 0, got {tok!r}")
         return value
 
+    def count(self) -> float:
+        """A case count after `from` (SEMANTICS.md §17)."""
+        tok = self.take()
+        if not re.fullmatch(_BN_DECIMAL, tok):
+            raise self.error(f"expected a number of cases after 'from', got {tok!r}")
+        value = float(tok)
+        if value < 0:
+            raise self.error(f"a number of cases must be >= 0, got {tok!r}")
+        return value
+
     def end(self) -> None:
         if self.peek() is not None:
             raise self.error(f"unexpected {self.peek()!r}")
@@ -272,6 +282,10 @@ def _parse_bn(text: str) -> Dict[str, Dict[str, Any]]:
         while line.peek() == ",":
             line.take(",")
             numbers.append(line.number())
+        cases = None
+        if line.peek() == "from":
+            line.take("from")
+            cases = line.count()
         line.end()
 
         if var not in parents:
@@ -280,7 +294,9 @@ def _parse_bn(text: str) -> Dict[str, Dict[str, Any]]:
             first = parents[var]
             raise line.error(f"{var!r} has parents {sorted(condition)} here but {first[0]} on line {first[1]}")
         key = tuple(condition[p] for p in parents[var][0])
-        column = columns.setdefault(var, {}).setdefault(key, {"entries": {}, "whole": None})
+        column = columns.setdefault(var, {}).setdefault(key, {"entries": {}, "whole": None, "cases": []})
+        if cases is not None:
+            column["cases"].append((cases, line.lineno))
         states = declared[var][0]
         if target is None:
             if len(numbers) != len(states):
@@ -306,7 +322,7 @@ def _parse_bn(text: str) -> Dict[str, Dict[str, Any]]:
         if missing:
             raise ValueError(f"line {first_line}: {var!r} is missing parent states {missing[:5]}"
                              + (f" and {len(missing) - 5} more" if len(missing) > 5 else ""))
-        values = []
+        values, counts = [], []
         for combo in combos:
             column = columns[var][combo]
             label = f"P({var}" + (" | " + ", ".join(f"{p}={declared[p][0][i]}" for p, i in zip(order, combo))
@@ -333,5 +349,12 @@ def _parse_bn(text: str) -> Dict[str, Dict[str, Any]]:
             if not np.isclose(total, 1, atol=0.01, rtol=1e-5):
                 raise ValueError(f"{where}: {label} sums to {total:.4g}, not 1")
             values.append(probs)
+            given = {n for n, _ in column["cases"]}
+            if len(given) > 1:
+                raise ValueError(f"{_lines_text([ln for _, ln in column['cases']])}: {label} is given different "
+                                 f"numbers of cases {sorted(given)}")
+            counts.append(given.pop() if given else None)
         spec[var] = {"states": states, "parents": order, "values": np.array(values).T.tolist()}
+        if any(n is not None for n in counts):
+            spec[var]["cases"] = counts
     return spec
