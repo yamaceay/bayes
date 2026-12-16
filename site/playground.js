@@ -357,7 +357,7 @@ function renderChips() {
     const chip = document.createElement("span");
     chip.className = "chip" + (isDo ? " do" : "");
     chip.textContent = isDo ? `do(${v}=${S.info.states[v][i]})` : `${v}=${S.info.states[v][i]}`;
-    chip.title = isDo ? "Set. Click to make it seen instead." : "Seen. Click to make it set instead.";
+    chip.title = isDo ? "Intervened. Click to observe it instead." : "Observed. Click to intervene instead.";
     chip.onclick = () => flip(v, isDo);
     const x = document.createElement("button");
     x.textContent = "×";
@@ -409,7 +409,7 @@ function renderPanel() {
   if (!v) {
     panel.append(
       h("h3", {}, "Start here"),
-      h("p", {}, "Click a ", h("b", {}, "state"), " to say you saw it. Then press ", h("b", {}, "Set"), " to compare with making it so yourself: watch which bars move."),
+      h("p", {}, "Click a ", h("b", {}, "state"), " to say you saw it. Then press ", h("b", {}, "Intervene"), " to compare with making it so yourself: watch which bars move."),
       h("p", {}, "Click a node's ", h("b", {}, "name"), " to see why its belief changed, what to check next and which numbers matter. Drag names to move nodes."),
     );
   } else {
@@ -611,8 +611,8 @@ window.addEventListener("resize", () => {
 });
 
 const MODE_NOTES = {
-  observe: "See: you saw it, so update everything it tells you about.",
-  do: "Set: you made it so. Only what it causes changes; its causes don't.",
+  observe: "Observe: you saw it, so everything it tells you about updates.",
+  do: "Intervene: you made it so. Only what it causes changes; its causes don't.",
 };
 
 // Switching the mode also switches what is already clicked, so one click
