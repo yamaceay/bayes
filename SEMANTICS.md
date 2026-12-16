@@ -17,6 +17,7 @@ net.predict_proba(target, evidence, do=...)   # §2-3: a Distribution
 net.predict(target, evidence, do=...)         # §3a: the most likely state(s)
 net.explain("A=a", evidence, do=...)          # §9: what moved the belief
 net.rank_observations(target, evidence)       # §10: what to observe next
+net.sensitivity("A=a | B=b")                # §11: which CPT numbers matter
 net.d_separated(x, y, given=z)                # §5
 BayesNet.read_bif(path)                       # §7
 ```
@@ -307,3 +308,39 @@ d-separated from T given the evidence gets 0.
 
 Tests: `test_explain.py` (brute-force mutual information from the joint, the
 bounds, and the d-separation property).
+
+## 11. Sensitivity to CPT numbers
+
+`net.sensitivity("T=t | e, do(...)")` measures how strongly the answer to a
+point query (every target has a state, as in §6) depends on each CPT entry.
+
+**Parameter and co-variation.** A parameter θ is one CPT entry,
+θ = P(X=x | pa(X)=u). Changing it must keep its column a distribution, so the
+other entries of that column change **proportionally**:
+θ_j(θ) = θ_j⁰ · (1 - θ) / (1 - θ⁰) for every other state j (Laskey 1995;
+Coupé & van der Gaag 2002). If θ⁰ = 1, the other entries are all 0 and
+instead share 1 - θ equally. No other CPT entry changes.
+
+**Sensitivity function.** Under this co-variation P(T=t, e) and P(e) are
+both linear in θ, so the answer is a ratio of linear functions
+
+    f(θ) = (α θ + β) / (γ θ + δ)
+
+(Castillo, Gutiérrez & Hadi 1997; Coupé & van der Gaag 2002). With `do`, both
+are computed in the intervened network (§3).
+
+**Result.** A list of `(parameter, value)`, where `parameter` is written like
+`"P(Sprinkler=on | Rain=no)"` (or `"P(Rain=yes)"` without parents) and
+`value` is the **sensitivity value** f'(θ⁰): the change in the answer per
+unit change in that entry, near its current value. Sorted by |value|,
+largest first; values equal to 12 decimal places keep definition order (of
+variables, then columns, then states).
+
+- Only parameters that can affect the answer are listed: those of variables
+  that are ancestors of T or the evidence (§2), excluding intervened
+  variables, whose CPTs are not used. Every other parameter has f' = 0.
+- The query's own argument checks apply (§2, §3, §6).
+
+Tests: `test_sensitivity.py` (finite differences of brute-force queries on
+networks with the co-varied CPT, hand-derived sensitivity functions, the
+uniform co-variation at θ⁰ = 1, and the listing rules).

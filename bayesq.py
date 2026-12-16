@@ -9,6 +9,7 @@
     net.predict_proba('Wet', do={'Sprinkler': 'on'})   # the effect of an intervention
     net.explain('Rain=yes', {'Wet': 'wet'})            # why the belief moved
     net.rank_observations('Rain', {'Wet': 'wet'})      # what to observe next
+    net.sensitivity("Rain=yes | Wet=wet")              # which CPT numbers matter
 
 What each operation computes is defined in SEMANTICS.md. The engine is exact
 variable elimination over numpy arrays.
@@ -359,6 +360,44 @@ class BayesNet:
         position = {v: i for i, v in enumerate(self._parents)}
         return sorted(gains, key=lambda g: (-round(g[1], 12), position[g[0]]))
 
+    def sensitivity(self, text: str) -> List[Tuple[str, float]]:
+        """How much the answer to a point query such as "Rain=yes | Wet=wet"
+        changes per unit change in each CPT entry, largest first
+        (SEMANTICS.md §11)."""
+        targets, assignment, evidence, do = self._parse(text)
+        if not assignment:
+            raise ValueError(f"sensitivity() needs a state for every target, like 'Rain=yes | ...'; got {text!r}")
+        self._query(targets, evidence, do or None)  # validates the arguments and the evidence
+        ev, dv = self._check_states(evidence), self._check_states(do)
+        point = tuple(self._states[v].index(assignment[v]) for v in targets)
+
+        def num_den(cpts):
+            table = self._joint_with_evidence(targets, ev, dv, cpts)
+            return table[point], table.sum()
+
+        n0, d0 = num_den(self._cpts)
+        relevant = self._relevant(targets, evidence, do)
+        results = []
+        for v in self._parents:
+            if v not in relevant:
+                continue
+            scope, table = self._cpts[v]
+            flat = table.reshape(table.shape[0], -1)
+            parent_states = itertools.product(*[self._states[p] for p in self._parents[v]])
+            for col, combo in enumerate(parent_states):
+                cond = ", ".join(f"{p}={s}" for p, s in zip(self._parents[v], combo))
+                for x, state in enumerate(self._states[v]):
+                    theta0 = flat[x, col]
+                    theta1 = 0.0 if theta0 >= 0.5 else 1.0  # the answer is exactly linear-over-linear in theta
+                    changed = flat.copy()
+                    changed[:, col] = _covary(flat[:, col], x, theta1)
+                    n1, d1 = num_den({**self._cpts, v: (scope, changed.reshape(table.shape))})
+                    dn, dd = (n1 - n0) / (theta1 - theta0), (d1 - d0) / (theta1 - theta0)
+                    name = f"P({v}={state}" + (f" | {cond})" if cond else ")")
+                    results.append((name, float((dn * d0 - n0 * dd) / d0 ** 2)))
+        order = {name: i for i, (name, _) in enumerate(results)}
+        return sorted(results, key=lambda r: (-round(abs(r[1]), 12), order[r[0]]))
+
     def d_separated(self, x: Sequence[str] | str, y: Sequence[str] | str,
                     given: Sequence[str] | str = ()) -> bool:
         """Whether x and y are d-separated by `given` in the graph. True means
@@ -471,10 +510,18 @@ class BayesNet:
     def _infer(self, query: List[str], evidence: Dict[str, int], do: Dict[str, int]) -> np.ndarray:
         """P(query | do, evidence) as an array with one axis per query variable,
         by the truncated factorisation (SEMANTICS.md §2-3). States are indices."""
-        fixed = {**evidence, **do}
+        table = self._joint_with_evidence(query, evidence, do, self._cpts)
+        total = table.sum()
+        if not total > 0:
+            shown = _conditions_text({k: self._states[k][v] for k, v in do.items()},
+                                     {k: self._states[k][v] for k, v in evidence.items()})
+            raise ValueError(f"the evidence {shown} is impossible in this network (probability 0)")
+        return table / total
 
-        # Only ancestors of the query and evidence matter: every other variable
-        # sums out to 1. Intervened variables have no parents.
+    def _relevant(self, query: Iterable[str], evidence: Iterable[str], do: Mapping[str, Any]) -> set:
+        """Variables whose CPTs can affect P(query | do, evidence): ancestors
+        of the query and evidence, stopping at intervened variables (which
+        have no parents) and excluding them (their CPT is not used)."""
         relevant, stack = set(), [*query, *evidence]
         while stack:
             v = stack.pop()
@@ -483,18 +530,24 @@ class BayesNet:
             relevant.add(v)
             if v not in do:
                 stack.extend(self._parents[v])
+        return relevant - set(do)
 
-        # Intervened variables lose their CPT; every variable in `fixed` is
-        # sliced to its state.
+    def _joint_with_evidence(self, query: List[str], evidence: Dict[str, int], do: Dict[str, int],
+                             cpts: Mapping[str, _Table]) -> np.ndarray:
+        """P_do(query, evidence) as an unnormalised array over the query
+        variables; its sum is P_do(evidence). Uses the given CPTs."""
+        fixed = {**evidence, **do}
+        # Only ancestors of the query and evidence matter: every other variable
+        # sums out to 1. Intervened variables lose their CPT; every variable in
+        # `fixed` is sliced to its state.
+        relevant = self._relevant(query, evidence, do)
         factors: List[_Table] = []
         for v in relevant:
-            if v in do:
-                continue
-            scope, table = self._cpts[v]
+            scope, table = cpts[v]
             index = tuple(fixed[u] if u in fixed else slice(None) for u in scope)
             factors.append((tuple(u for u in scope if u not in fixed), table[index]))
 
-        hidden = relevant - set(query) - set(fixed)
+        hidden = relevant - set(query) - set(fixed)  # intervened ones are in `fixed`
         while hidden:
             var = min(hidden, key=lambda h: _elimination_cost(h, factors, self._states))
             hidden.remove(var)
@@ -505,13 +558,7 @@ class BayesNet:
             factors.append((scope[:axis] + scope[axis + 1:], table.sum(axis=axis)))
 
         scope, table = _multiply(factors)
-        table = np.transpose(table, [scope.index(v) for v in query])
-        total = table.sum()
-        if not total > 0:
-            shown = _conditions_text({k: self._states[k][v] for k, v in do.items()},
-                                     {k: self._states[k][v] for k, v in evidence.items()})
-            raise ValueError(f"the evidence {shown} is impossible in this network (probability 0)")
-        return table / total
+        return np.transpose(table, [scope.index(v) for v in query])
 
 
 # Building a network
@@ -636,6 +683,19 @@ def _cpt(variable: str, values: Any, parents: List[str], states: Dict[str, List[
         raise ValueError(f"invalid CPT for {variable!r}: each column of 'values' is one distribution "
                          f"and must sum to 1; the column sums are {np.round(sums, 4).tolist()}")
     return (variable, *parents), table.reshape(expected[0], *parent_cards)
+
+
+def _covary(column: np.ndarray, x: int, theta: float) -> np.ndarray:
+    """`column` with entry x set to theta and the others co-varied
+    proportionally, or shared equally if entry x was 1 (SEMANTICS.md §11)."""
+    out = column.astype(float).copy()
+    others = [j for j in range(len(out)) if j != x]
+    if out[x] < 1:
+        out[others] *= (1 - theta) / (1 - out[x])
+    elif others:
+        out[others] = (1 - theta) / len(others)
+    out[x] = theta
+    return out
 
 
 def _state_index(states: List[State], value: Any) -> int | None:

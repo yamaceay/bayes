@@ -5,7 +5,7 @@ Bayesian networks you can read, query and explain. Write probabilities the way y
 - Exact inference with its own engine; the only dependency is numpy.
 - `P("Rain=yes | GrassWet=wet")`: queries in Bayes notation.
 - `fit` / `predict` / `predict_proba`, like scikit-learn.
-- Causal questions with `do(...)`, explanations in bits, and "what should I check next?".
+- Causal questions with `do(...)`, explanations in bits, "what should I check next?" and "which numbers matter?".
 - Every operation is defined in [SEMANTICS.md](SEMANTICS.md) and tested against brute-force enumeration, pgmpy and hand-computed textbook numbers.
 
 ## Install
@@ -109,6 +109,16 @@ net.rank_observations('Rain', {'GrassWet': 'wet'})   # [(variable, bits), ...], 
 
 `examples/05_flaky_ci.py` puts these together: *is my CI flaky, or is my code broken?*
 
+## Which numbers matter?
+
+CPT numbers are often estimates. `sensitivity` shows which of them an answer depends on most: for each entry, how much the answer changes per unit change in that entry (the other entries of its column adjust to keep it a distribution):
+
+```python
+net.sensitivity("Rain=yes | GrassWet=wet")   # [(CPT entry, value), ...], most influential first
+```
+
+Spend your effort on the numbers at the top of the list.
+
 ## Belief tests
 
 `P()` makes the knowledge in a network testable. Keep the conclusions it must preserve in ordinary tests, so that a CPT change which breaks one fails CI:
@@ -131,6 +141,7 @@ def test_beliefs():
 | `predict_proba(target, evidence=None, do=None)` | a `Distribution` |
 | `explain(target, evidence, do=None)` | an `Explanation`: `prior`, `posterior`, `total_bits`, `contributions` |
 | `rank_observations(target, evidence=None, do=None, candidates=None)` | `[(variable, bits), ...]` |
+| `sensitivity(text)` | `[(CPT entry, change in the answer per unit change), ...]` |
 | `d_separated(x, y, given=())` | whether the graph makes x and y independent given `given` |
 | `variables`, `states`, `parents`, `values(v)` | inspect the network |
 
