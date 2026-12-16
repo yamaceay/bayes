@@ -1,11 +1,11 @@
-# Bayes
-Bayes is a Python library for building and querying Bayesian Networks, designed for flexible experimentation and probabilistic reasoning. The project leverages pgmpy for constructing and performing inference on Bayesian Networks.
+# bayesq
+bayesq is a Python library for building and querying Bayesian Networks, designed for flexible experimentation and probabilistic reasoning. The project leverages pgmpy for constructing and performing inference on Bayesian Networks.
 
 ## Features
 
 - Easy definition of Bayesian Network structures using nodes, edges, and conditional probability tables (CPTs).
 - Flexible query system to calculate probabilities of variables given evidence.
-- Built-in error handling and model validation to ensure robust computations.
+- Variables can be defined in any order; mistakes (typos, unknown states, cycles, CPT columns that do not sum to 1, impossible evidence) raise a `ValueError` that says what is wrong.
 
 ## Setup
 
@@ -17,6 +17,8 @@ This project requires Python 3.12 or newer.
     git clone <repository_url>
     cd bayes
     ```
+
+    The package is named `bayesq` (the name `bayes` is taken on PyPI).
 
 2. [Optional] Install [uv](https://docs.astral.sh/uv/getting-started/installation/) to manage the project's dependencies: 
 
@@ -50,10 +52,10 @@ python3 -m examples.01_water
 
 ## Illustrative Use Case
 
-Here's a simple example to illustrate how to use the `Bayes` library:
+Here's a simple example to illustrate how to use `bayesq`:
 
 ```python
-from bayes import BayesModel
+from bayesq import BayesModel
 
 model = BayesModel.given([
   {'variable': 'Rain', 'values': [[0.8], [0.2]]},
@@ -72,6 +74,12 @@ print(f"Computed Probability Distribution: {result.cpd}")
 
 In this example, we define a simple Bayesian Network with three variables: `Rain`, `Sprinkler`, and `GrassWet`. We then query the probability of `GrassWet` given that `Rain` is true.
 
+### How to write `values`
+
+`values` has **one row per state** of the variable and **one column per combination of its parents' states**, with the last parent changing fastest. Each column is a distribution and must sum to 1. For `GrassWet` above, the columns are `(Rain=0, Sprinkler=0)`, `(0, 1)`, `(1, 0)`, `(1, 1)`.
+
+States are numbered from 0 in the order of the rows.
+
 ## API Documentation
 
 ### BayesModel
@@ -84,7 +92,7 @@ Initializes a Bayesian Network model.
 
 **Arguments:**
 
-- `probs`: A list of dictionaries defining variables, conditional probability distributions, and evidences.
+- `probs`: A list of dictionaries, one per variable, in any order: `variable` (its name), `values` (its CPT, see above) and optionally `evidences` (its parents).
 
 **Returns:**
 
@@ -94,18 +102,20 @@ Initializes a Bayesian Network model.
 
 An instance of a Bayesian Network model.
 
-#### `when(variables: List[str], evidences: Dict[str, Any] = None) -> BayesModelInstance`
+#### `when(variables: List[str] | str, evidences: Dict[str, int] = None) -> Query`
 
-Sets the query variables and evidence.
+Describes the query P(variables | evidences). Names and states are checked here.
 
 **Arguments:**
 
 - `variables`: Variables to query.
-- `evidences`: Evidence variables with their observed values.
+- `evidences`: Evidence variables with their observed states.
 
 **Returns:**
 
-- The same instance for chaining.
+- A new `Query`. Each call returns its own, so earlier queries and results never change.
+
+### Query
 
 #### `then() -> BayesItem`
 
@@ -123,4 +133,11 @@ Holds the result of a Bayesian Network query.
 
 - `variables`: List of queried variables.
 - `evidences`: Evidence variables and their observed values.
+- `cpd`: The computed distribution (a pgmpy `DiscreteFactor`).
+
+## Running the tests
+
+```sh
+uv run pytest
+```
 - `cpd`: The computed probability distribution.

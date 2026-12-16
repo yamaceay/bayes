@@ -1,4 +1,4 @@
-from bayes import BayesModel
+from bayesq import BayesModel
 
 if __name__ == "__main__":
     model = BayesModel.given([
