@@ -19,6 +19,6 @@ from ._dynamic import DynamicBayesNet
 from ._network import BayesNet
 from ._results import Decision, Diff, Distribution, Explanation, ImpossibleEvidence
 
-__version__ = "0.2.0"   # kept equal to pyproject.toml by tests/test_version.py
+__version__ = "0.3.0"   # kept equal to pyproject.toml by tests/test_version.py
 
 __all__ = ["BayesNet", "Decision", "Diff", "Distribution", "DynamicBayesNet", "Explanation", "ImpossibleEvidence"]
