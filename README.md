@@ -15,10 +15,10 @@ Bayesian networks you can read, query and explain. Write probabilities the way y
 Requires Python 3.12 or newer.
 
 ```sh
-git clone <repository_url>
-cd bayes
-uv sync            # or: pip install .
+pip install git+https://github.com/yamaceay/bayes@v0.2.0
 ```
+
+To work on the code: `git clone https://github.com/yamaceay/bayes && cd bayes && uv sync`.
 
 The package is named `bayesq` (the name `bayes` is taken on PyPI).
 
