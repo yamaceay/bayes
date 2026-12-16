@@ -11,7 +11,8 @@ and a CPT P(Vi | pa(Vi)).
 
 ```python
 net = BayesNet(spec)                          # §1
-net = BayesNet(structure).fit(rows)           # §8: learn the CPTs from data
+net = BayesNet(structure).fit(rows)           # §8: learn the CPTs from data, gaps allowed (EM)
+net.log_likelihood(rows)                      # §8: how well the network explains the data
 net.P("A=a | B=b, do(C=c)")                   # §6: a number or a distribution
 net.predict_proba(target, evidence, do=...)   # §2-3: a Distribution
 net.predict(target, evidence, do=...)         # §3a: the most likely state(s)
@@ -253,8 +254,8 @@ pgmpy's reader: same variables, states, parents and CPT values).
 
 ## 8. Learning CPTs from data
 
-`net.fit(rows, pseudo_count=0)` sets every variable's CPT from complete data
-and returns `net`. `rows` is a list of dicts or a DataFrame.
+`net.fit(rows, pseudo_count=0)` sets every variable's CPT from data and
+returns `net`. With complete data it counts: `rows` is a list of dicts or a DataFrame.
 
     P(X=x | pa=u) = (N(x, u) + α) / (N(u) + k·α)
 
@@ -268,13 +269,44 @@ uniform distribution 1/k, as in pgmpy.
   sorted (numbers numerically, strings alphabetically). Values must be `str`
   or `int`; a variable mixing the two, or with bools or floats, is a
   `ValueError`.
-- **Complete data.** Every row needs a value for every variable; `None` or
-  NaN is a `ValueError` (learning with missing values needs EM, not done).
-  Columns that are not variables are ignored. No rows is a `ValueError`.
+- Columns that are not variables are ignored. No rows is a `ValueError`.
 - `fit` replaces every CPT, including ones given in the spec.
 
+**Missing values and hidden variables (EM).** A value that is `None`, NaN
+or absent from a row is missing. A variable missing from every row is
+**hidden**; it must have declared `states` (`ValueError` otherwise), since
+they can't be learned from data. If no value is missing, `fit` is the
+counting above. Otherwise it runs expectation-maximisation (Dempster, Laird
+& Rubin 1977) with the signature `fit(rows, pseudo_count=0, max_iter=200,
+tol=1e-6, seed=0)`:
+
+1. **Start.** A variable that already has a CPT starts from it; any other
+   starts from a draw with `numpy.random.default_rng(seed)`: each column
+   from Dirichlet(1, ..., 1), drawn in variable definition order, then
+   column order. (Uniform starting values would leave a hidden variable
+   stuck, since all its states would look alike.)
+2. **E-step.** N(x, u) becomes the expected count Σ_rows P(X=x, pa=u |
+   that row's observed values) under the current CPTs.
+3. **M-step.** The formula above, with the expected counts.
+4. **Stop** after the first iteration that changes no CPT entry by more than
+   `tol`, or after `max_iter` iterations, with a `UserWarning` if it had not
+   converged. A row whose observed values have probability 0 under the
+   current CPTs is a `ValueError` naming the row.
+
+With α = 0 each iteration never decreases the log-likelihood; with α > 0 it
+maximises the posterior instead. EM finds a local optimum, which depends on
+the start. The labels of a hidden variable's states are arbitrary: any
+permutation fits equally well.
+
+`net.log_likelihood(rows)` is Σ_rows ln P(the row's observed values), in
+nats; `-inf` if a row is impossible. Rows with nothing observed add 0.
+
 Tests: `test_fit.py` (hand counts, pgmpy `MaximumLikelihoodEstimator` for
-α = 0 and `BayesianEstimator` with K2 and Dirichlet priors for α > 0).
+α = 0 and `BayesianEstimator` with K2 and Dirichlet priors for α > 0);
+`test_em.py` (every iteration against an independent EM written with the
+brute-force joint, log-likelihood against brute force, never decreasing,
+a hand-worked iteration and fixed point, recovering known parameters with a
+hidden variable up to relabelling, the start, stopping and errors).
 
 ## 9. Explanations: Shapley values in bits
 

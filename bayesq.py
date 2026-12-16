@@ -24,6 +24,7 @@ import math
 import os
 import re
 import sys
+import warnings
 from typing import Any, Dict, Iterable, List, Mapping, Sequence, Tuple
 
 import numpy as np
@@ -308,55 +309,142 @@ class BayesNet:
 
     # Learning
 
-    def fit(self, data: Any, pseudo_count: float = 0) -> BayesNet:
-        """Learn every CPT from complete data (a list of dicts or a DataFrame)
-        and return the network. SEMANTICS.md §8."""
+    def fit(self, data: Any, pseudo_count: float = 0, max_iter: int = 200, tol: float = 1e-6,
+            seed: int = 0) -> BayesNet:
+        """Learn every CPT from data (a list of dicts or a DataFrame) and
+        return the network. Missing values (None, NaN, absent) and hidden
+        variables are handled by EM. SEMANTICS.md §8."""
         if not (isinstance(pseudo_count, (int, float)) and pseudo_count >= 0):
             raise ValueError(f"pseudo_count must be a number >= 0; got {pseudo_count!r}")
+        if isinstance(max_iter, bool) or not isinstance(max_iter, (int, np.integer)) or max_iter < 1:
+            raise ValueError(f"max_iter must be an int >= 1; got {max_iter!r}")
+        if isinstance(tol, bool) or not isinstance(tol, (int, float)) or tol < 0:
+            raise ValueError(f"tol must be a number >= 0; got {tol!r}")
         rows = _rows(data)
         if not rows:
             raise ValueError("fit() got no rows")
-        columns: Dict[str, List[State]] = {}
+        columns: Dict[str, List[State | None]] = {}
         for v in self._parents:
-            column = []
+            column: List[State | None] = []
             for i, row in enumerate(rows):
                 value = row.get(v) if isinstance(row, Mapping) else None
                 if _is_missing(value):
-                    raise ValueError(f"row {i} has no value for {v!r}; fit() needs complete data")
+                    column.append(None)
+                    continue
                 if isinstance(value, (bool, np.bool_)) or not isinstance(value, (str, int, np.integer)):
                     raise ValueError(f"values of {v!r} must be a str or an int; row {i} has {value!r}")
                 column.append(value if isinstance(value, str) else int(value))
-            if len({isinstance(x, str) for x in column}) > 1:
+            seen = [x for x in column if x is not None]
+            if len({isinstance(x, str) for x in seen}) > 1:
                 raise ValueError(f"{v!r} mixes str and int values")
             columns[v] = column
 
         states = {}
         for v, column in columns.items():
             declared = self._states[v]
+            seen = [x for x in column if x is not None]
             if declared is None:
-                states[v] = sorted(set(column))
+                if not seen:
+                    raise ValueError(f"{v!r} is never observed, so its states can't be learned from the data: "
+                                     f"give it 'states'")
+                states[v] = sorted(set(seen))
                 continue
             for i, value in enumerate(column):
-                if _state_index(declared, value) is None:
+                if value is not None and _state_index(declared, value) is None:
                     raise ValueError(f"row {i}: {_not_a_state(v, value, declared)}")
             states[v] = declared
+        index = {v: {x: k for k, x in enumerate(states[v])} for v in self._parents}
+        coded = [tuple(None if columns[v][r] is None else index[v][columns[v][r]] for v in self._parents)
+                 for r in range(len(rows))]
+        variables = list(self._parents)
+        shapes = {v: [len(states[u]) for u in [v, *self._parents[v]]] for v in variables}
 
-        cpts = {}
-        for v, parents in self._parents.items():
-            scope = [v, *parents]
-            shape = [len(states[u]) for u in scope]
-            counts = np.zeros(shape)
-            index = {u: {s: i for i, s in enumerate(states[u])} for u in scope}
-            for r in range(len(rows)):
-                counts[tuple(index[u][columns[u][r]] for u in scope)] += 1
-            k = shape[0]
-            totals = counts.sum(axis=0) + k * pseudo_count
-            with np.errstate(invalid="ignore", divide="ignore"):
-                table = np.where(totals > 0, (counts + pseudo_count) / totals, 1.0 / k)
-            cpts[v] = _cpt(v, table.reshape(k, -1), parents, states)
+        def m_step(counts: Dict[str, np.ndarray]) -> Dict[str, np.ndarray]:
+            out = {}
+            for v, c in counts.items():
+                k = c.shape[0]
+                totals = c.sum(axis=0) + k * pseudo_count
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    out[v] = np.where(totals > 0, (c + pseudo_count) / totals, 1.0 / k)
+            return out
+
+        if all(x is not None for key in coded for x in key):   # complete data: plain counting
+            counts = {v: np.zeros(shapes[v]) for v in variables}
+            for key in coded:
+                row = dict(zip(variables, key))
+                for v in variables:
+                    counts[v][tuple(row[u] for u in [v, *self._parents[v]])] += 1
+            tables = m_step(counts)
+        else:
+            tables = self._em(variables, states, shapes, coded, m_step, max_iter, tol, seed)
+
         self._states = states
-        self._cpts = cpts
+        self._cpts = {v: _cpt(v, tables[v].reshape(shapes[v][0], -1), self._parents[v], states) for v in variables}
         return self
+
+    def _em(self, variables, states, shapes, coded, m_step, max_iter, tol, seed) -> Dict[str, np.ndarray]:
+        """Expectation-maximisation from the start of SEMANTICS.md §8."""
+        rng = np.random.default_rng(seed)
+        tables = {}
+        for v in variables:
+            if self._cpts[v] is not None:
+                tables[v] = np.asarray(self._cpts[v][1], dtype=float).reshape(shapes[v])
+            else:
+                columns = int(np.prod(shapes[v][1:])) if len(shapes[v]) > 1 else 1
+                draws = np.array([rng.dirichlet(np.ones(shapes[v][0])) for _ in range(columns)]).T
+                tables[v] = draws.reshape(shapes[v])
+        patterns: Dict[tuple, List[int]] = {}
+        for r, key in enumerate(coded):
+            patterns.setdefault(key, []).append(r)
+
+        saved = self._states
+        self._states = states   # the engine reads states while the CPTs are being learned
+        try:
+            change = math.inf
+            for _ in range(max_iter):
+                cpts = {v: ([v, *self._parents[v]], tables[v]) for v in variables}
+                counts = {v: np.zeros(shapes[v]) for v in variables}
+                for key, where in patterns.items():
+                    observed = {v: x for v, x in zip(variables, key) if x is not None}
+                    if observed and not self._joint_with_evidence([], observed, {}, cpts).sum() > 0:
+                        raise ValueError(f"row {where[0]}: its observed values have probability 0 under the "
+                                         "current CPTs; give a starting CPT without that zero")
+                    for v in variables:
+                        family = [v, *self._parents[v]]
+                        missing = [u for u in family if u not in observed]
+                        if not missing:
+                            counts[v][tuple(observed[u] for u in family)] += len(where)
+                            continue
+                        table = self._joint_with_evidence(missing, observed, {}, cpts)
+                        slot = tuple(observed[u] if u in observed else slice(None) for u in family)
+                        counts[v][slot] += len(where) * table / table.sum()
+                new = m_step(counts)
+                change = max(float(np.max(np.abs(new[v] - tables[v]))) for v in variables)
+                tables = new
+                if change <= tol:
+                    break
+            else:
+                warnings.warn(f"EM did not converge in {max_iter} iterations (largest change in a CPT entry "
+                              f"{change:.2g} > tol={tol}); raise max_iter or tol", UserWarning, stacklevel=3)
+        finally:
+            self._states = saved
+        return tables
+
+    def log_likelihood(self, data: Any) -> float:
+        """Σ over rows of ln P(the row's observed values), in nats (SEMANTICS.md §8)."""
+        missing = [v for v, c in self._cpts.items() if c is None]
+        if missing:
+            raise ValueError(f"no CPT for {missing}: fit or define it first")
+        total = 0.0
+        for row in _rows(data):
+            observed = {v: x for v, x in row.items() if v in self._parents and not _is_missing(x)}
+            if not observed:
+                continue
+            p = self._joint_with_evidence([], self._check_states(observed), {}, self._cpts).sum()
+            if not p > 0:
+                return -math.inf
+            total += math.log(p)
+        return total
 
     # Queries
 

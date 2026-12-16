@@ -67,6 +67,14 @@ learned.P("GrassWet=wet | Rain=no")               # the share of rainless days w
 smoothed = BayesNet({'Rain': [], 'GrassWet': 'Rain'}).fit(rows, pseudo_count=1)   # adds 1 to every count
 ```
 
+Gaps are fine: a value that is `None`, NaN or left out is filled in by EM, and a variable that is never observed is learned as a hidden cause (give it `states`):
+
+```python
+rows = [{'Symptom': 'cough', 'Test': 'positive'}, {'Symptom': 'none'}, ...]
+net = BayesNet({'Illness': {'states': ['a', 'b']}, 'Symptom': 'Illness', 'Test': 'Illness'}).fit(rows)
+net.log_likelihood(rows)   # how well it explains the data, to compare fits
+```
+
 **Or write it as plain text**, in a `.bn` file:
 
 ```text
@@ -217,7 +225,8 @@ Seeing the effect connects its causes: if the grass is wet and it didn't rain, t
 | `BayesNet(spec)` | build a network |
 | `BayesNet.read_bn(path)`, `parse_bn(text)`, `to_bn()` | read and write the `.bn` text format |
 | `BayesNet.read_bif(path)`, `parse_bif(text)` | read a BIF network |
-| `fit(data, pseudo_count=0)` | learn every CPT from complete data; returns the network |
+| `fit(data, pseudo_count=0, max_iter=200, tol=1e-6, seed=0)` | learn every CPT, with gaps and hidden variables (EM); returns the network |
+| `log_likelihood(data)` | how well the network explains the data, in nats |
 | `P(text)` | evaluate a probability string |
 | `predict(target, evidence=None, do=None)` | most likely state(s) |
 | `predict_proba(target, evidence=None, do=None)` | a `Distribution` |

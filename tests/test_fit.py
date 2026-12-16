@@ -64,9 +64,9 @@ def test_dataframe_and_extra_columns():
 
 @pytest.mark.parametrize('rows, match', [
     ([], 'no rows'),
-    ([{'A': 'x'}], "no value for 'B'"),
-    ([{'A': 'x', 'B': None}], "no value for 'B'"),
-    ([{'A': 'x', 'B': float('nan')}], "no value for 'B'"),
+    ([{'A': 'x'}], "states"),                       # B is never observed: hidden, needs states
+    ([{'A': 'x', 'B': None}], "states"),
+    ([{'A': 'x', 'B': float('nan')}], "states"),
     ([{'A': 'x', 'B': 1}, {'A': 'x', 'B': 'one'}], 'mixes'),
     ([{'A': 'x', 'B': 1.5}], 'str or an int'),
     ([{'A': 'x', 'B': True}], 'str or an int'),

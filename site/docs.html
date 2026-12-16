@@ -152,7 +152,15 @@ net = BayesNet({<span class="s">'Rain'</span>: [], <span class="s">'GrassWet'</s
   <li><code>pseudo_count</code> adds the same number to every count (Dirichlet smoothing). It avoids hard zeros from small data.</li>
   <li>A parent combination that never occurs gets a uniform distribution.</li>
   <li>Declared <code>states</code> are kept; otherwise they are the values found in the data, sorted.</li>
-  <li>Every row needs a value for every variable; missing values are not supported yet.</li>
+</ul>
+<p><b>Gaps and hidden causes.</b> Real data has holes. A value that is <code>None</code>, NaN or left out of a row is missing, and <code>fit</code> fills it in with <b>EM</b> (expectation-maximisation): it guesses the missing values from the current numbers, re-counts, and repeats until the numbers stop changing. A variable that appears in no row at all is a <b>hidden</b> cause, learned only from its effects. Give it <code>states</code>:</p>
+<pre>net = BayesNet({<span class="s">'Illness'</span>: {<span class="s">'states'</span>: [<span class="s">'a'</span>, <span class="s">'b'</span>]},     <span class="c"># never observed</span>
+                <span class="s">'Symptom'</span>: <span class="s">'Illness'</span>, <span class="s">'Test'</span>: <span class="s">'Illness'</span>}).fit(rows)
+net.log_likelihood(rows)     <span class="c"># how well it explains the data, to compare fits</span></pre>
+<ul>
+  <li>EM starts from the CPTs you gave, or else from a random draw fixed by <code>seed</code>, so the same call always gives the same answer. Try other seeds: EM finds a good fit, not always the best one.</li>
+  <li>The names of a hidden variable's states are arbitrary. Which one ends up as <code>'a'</code> depends on the start.</li>
+  <li>It stops when no number changes by more than <code>tol</code>, and warns if <code>max_iter</code> runs out first.</li>
 </ul>
 <p><code>fit</code> returns the network, so you can chain a query onto it.</p>
 
@@ -323,7 +331,8 @@ d.conclusions    <span class="c"># [(text, old, new), ...]</span>
   <tr><td><code>BayesNet.read_bn(path)</code>, <code>parse_bn(text)</code></td><td>a network from <code>.bn</code> text</td></tr>
   <tr><td><code>BayesNet.read_bif(path)</code>, <code>parse_bif(text)</code></td><td>a network from BIF</td></tr>
   <tr><td><code>to_bn()</code></td><td><code>.bn</code> text</td></tr>
-  <tr><td><code>fit(data, pseudo_count=0)</code></td><td>the network, with CPTs learned from complete data</td></tr>
+  <tr><td><code>fit(data, pseudo_count=0, max_iter=200, tol=1e-6, seed=0)</code></td><td>the network, with CPTs learned from data; gaps and hidden variables by EM</td></tr>
+  <tr><td><code>log_likelihood(data)</code></td><td>how well the network explains the data, in nats</td></tr>
   <tr><td><code>P(text)</code></td><td>a float or a <code>Distribution</code></td></tr>
   <tr><td><code>predict(target, evidence=None, do=None)</code></td><td>the most likely state; a dict for several targets; a list for a batch</td></tr>
   <tr><td><code>predict_proba(target, evidence=None, do=None)</code></td><td>a <code>Distribution</code>; a list for a batch</td></tr>
@@ -349,13 +358,13 @@ d.conclusions    <span class="c"># [(text, old, new), ...]</span>
 <p><b>Not supported yet:</b></p>
 <ul>
   <li>continuous variables;</li>
-  <li>learning with missing values or hidden variables (EM), and learning the arrows themselves;</li>
+  <li>learning the arrows themselves, and learning time series from sequences with gaps (hidden Markov models from observations alone);</li>
   <li>several decisions in sequence (one decision at a time is supported);</li>
   <li>long streams (time series are unrolled, so tens to hundreds of steps), and dependence further back than one step;</li>
   <li>counterfactuals ("would the grass be wet had it not rained?");</li>
   <li>uncertain probabilities, with a range on each answer.</li>
 </ul>
-<p>Learning with missing values (EM) is next on the roadmap. Follow progress <a href="https://github.com/yamaceay/bayes">on GitHub</a>.</p>
+<p>Learning hidden Markov models from observations alone is next on the roadmap. Follow progress <a href="https://github.com/yamaceay/bayes">on GitHub</a>.</p>
 </article>
 </div>
 
