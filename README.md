@@ -10,6 +10,8 @@ Bayesian networks you can read, query and explain. Write probabilities the way y
 
 **[Website, docs and playground](https://yamaceay.github.io/bayes/)**: try it in your browser, no install needed. The site lives in `site/`; preview it with `python site/build.py && python -m http.server -d _site`.
 
+[![The playground works out whether a red CI build means broken code or a flaky test](https://raw.githubusercontent.com/yamaceay/bayes/master/docs/demo.gif)](https://yamaceay.github.io/bayes/playground.html#model=flaky_ci)
+
 ## Install
 
 Requires Python 3.12 or newer.

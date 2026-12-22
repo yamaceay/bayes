@@ -13,6 +13,12 @@ what changed between releases.
 - `scripts/release.sh --prerelease vX.Y.Z-label` makes a GitHub pre-release
   that stays off PyPI; the publish workflow skips pre-releases.
 
+- Playground: the note under Observe/Intervene no longer covers the top nodes
+  when it wraps.
+
+- A demo in the README, recorded from the playground by
+  `uv run scripts/record_demo.py`.
+
 ## 0.3.0 (2026-12-16)
 
 - `bayesq mcp [PATH ...]`: an MCP server that lets AI agents list, describe,
