@@ -46,15 +46,17 @@
 
   <section class="canvas" id="canvas">
     <div class="loading" id="loading"><div class="spinner"></div><div id="loading-text">Loading Python…</div></div>
-    <div style="position:absolute;top:12px;left:14px;z-index:2" class="row">
-      <div class="mode" role="group" aria-label="Click mode">
-        <button id="mode-observe" class="on" title="You saw it: P(… | X=x)">Observe</button>
-        <button id="mode-do" title="You made it so: P(… | do(X=x))">Intervene</button>
+    <div class="canvas-top">
+      <div class="row">
+        <div class="mode" role="group" aria-label="Click mode">
+          <button id="mode-observe" class="on" title="You saw it: P(… | X=x)">Observe</button>
+          <button id="mode-do" title="You made it so: P(… | do(X=x))">Intervene</button>
+        </div>
+        <div class="chips" id="chips"></div>
+        <button class="button small" id="clear" hidden>Clear</button>
       </div>
-      <div class="chips" id="chips"></div>
-      <button class="button small" id="clear" hidden>Clear</button>
+      <div class="mode-note" id="mode-note"></div>
     </div>
-    <div class="mode-note" id="mode-note"></div>
     <svg class="graph" id="graph" xmlns="http://www.w3.org/2000/svg"></svg>
   </section>
 
