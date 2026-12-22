@@ -440,7 +440,7 @@ function renderPanel() {
   if (!v) {
     panel.append(
       h("h3", {}, "Start here"),
-      h("p", {}, "Click a ", h("b", {}, "state"), " to say you saw it. Then press ", h("b", {}, "Intervene"), " to compare with making it so yourself: watch which bars move."),
+      h("p", {}, "Click a ", h("b", {}, "state"), " to say you saw it. Switch to ", h("b", {}, "Intervene"), " before a click to make it so yourself instead. You can mix both, and click a condition to flip it between seen and set."),
       h("p", {}, "Click a node's ", h("b", {}, "name"), " to see why its belief changed, what to check next and which numbers matter. Drag names to move nodes."),
     );
   } else {
@@ -646,8 +646,8 @@ window.addEventListener("resize", () => {
 });
 
 const MODE_NOTES = {
-  observe: "Observe: you saw it, so everything it tells you about updates.",
-  do: "Intervene: you made it so. Only what it causes changes; its causes don't.",
+  observe: "Observe: the next click means you saw it, so everything it tells you about updates.",
+  do: "Intervene: the next click means you made it so. Only what it causes changes; its causes don't.",
 };
 
 // What the dashed outlines show: the clicks with seen and set swapped.
@@ -683,20 +683,9 @@ function renderModeNote() {
     : "Same answer either way here: what causes the clicked variables doesn't affect anything else shown.";
 }
 
-// Switching the mode also switches what is already clicked, so one click
-// compares seeing with setting.
+// The mode decides what the next click does. What is already clicked stays as
+// it is, so seen and set conditions can be mixed: P(Y | do(A=a), B=b).
 function setMode(mode) {
-  if (S.info && S.beliefs && mode !== S.mode) {
-    const before = [S.evidence, S.doing];
-    const all = { ...S.evidence, ...S.doing };
-    [S.evidence, S.doing] = mode === "do" ? [{}, all] : [all, {}];
-    if (!update()) {
-      const message = $("status").textContent;
-      [S.evidence, S.doing] = before;
-      update();
-      setStatus(message + " — so the clicks stay as they were.", true);
-    }
-  }
   S.mode = mode;
   $("mode-observe").classList.toggle("on", mode === "observe");
   $("mode-do").classList.toggle("on", mode === "do");
